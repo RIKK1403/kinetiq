@@ -1,0 +1,43 @@
+# KINETIQ
+
+Aplikasi web KINETIQ menggunakan React, Vite, TypeScript, dan Supabase.
+
+## Menjalankan lokal
+
+1. `npm install`
+2. Isi `.env.local` dengan `VITE_SUPABASE_URL` dan `VITE_SUPABASE_PUBLISHABLE_KEY`.
+3. Jalankan `database/schema.sql` di Supabase SQL Editor.
+4. Jalankan `database/supabase-auth-rls.sql` setelah schema utama selesai (sekali saja).
+4b. Jika login gagal dengan "Profil akun ...", jalankan `database/fix-login.sql` (aman diulang): memasang trigger, mengisi akun lama, dan menambah fungsi cadangan `ensure_my_profile()`.
+5. `npm run dev`
+
+Build produksi: `npm run build`.
+
+Autentikasi menggunakan Supabase Auth. Tabel `public.users` disinkronkan oleh trigger dari `auth.users`. Kolom `password_salt` dan `password_hash` adalah kolom kompatibilitas legacy, nullable, tidak dibaca oleh frontend, dan akses SELECT-nya dicabut untuk role API `anon`/`authenticated`. RLS wajib aktif untuk membatasi akses data per pengguna/pelatih/admin.
+
+Akun admin pertama dibuat melalui Supabase Auth, lalu role-nya ditetapkan secara manual oleh pemilik proyek melalui SQL Editor (jangan menerima role admin dari formulir publik).
+
+Untuk menjadikan akun sebagai admin, daftarkan akun lewat aplikasi terlebih dahulu, lalu jalankan perintah berikut di SQL Editor dengan alamat email admin yang benar:
+
+```sql
+update public.users set role = 'admin' where email = 'admin@domain-anda.com';
+```
+
+## Deploy di Vercel
+
+- Environment Variables: `VITE_SUPABASE_URL` (tepat satu kali, tanpa `/rest/v1`) dan `VITE_SUPABASE_PUBLISHABLE_KEY`. Redeploy setelah mengubahnya.
+- Supabase → Authentication → URL Configuration: **Site URL** `https://kinetiq-lac.vercel.app` (tanpa wildcard) dan tambahkan `https://kinetiq-lac.vercel.app/**` di Redirect URLs.
+
+## Urutan SQL di Supabase (SQL Editor, semuanya aman diulang kecuali schema.sql)
+
+1. `database/schema.sql` (sekali, saat database masih kosong)
+2. `database/supabase-auth-rls.sql` (RLS + trigger sinkronisasi Auth)
+3. `database/fix-login.sql` (menambal akun lama + fungsi cadangan profil)
+4. `database/flow-athletes.sql` (tambah atlet, check-in harian, adaptasi sesi)
+
+## Alur aplikasi
+
+- **Pelatih**: Dashboard Pelatih → *Tambah Atlet* (isi email akun atlet agar tertaut) → *Rencana* → pilih atlet → *Tambah Sesi*.
+- **Atlet**: daftar dengan role Atlet → pelatih menambahkannya lewat email → *Rencana*: check-in harian (kesiapan, HRV, detak istirahat, DOMS) → saran adaptasi muncul pada sesi intensitas tinggi bila kesiapan/ACWR kurang ideal.
+- Semua angka (total atlet, rata-rata tim, atlet berisiko, ACWR, DOMS) dihitung dari database, bukan data contoh.
+- ACWR = beban 7 hari terakhir dibanding rata-rata beban mingguan 28 hari (beban = durasi x faktor intensitas).
