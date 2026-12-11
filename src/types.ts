@@ -118,7 +118,11 @@ export interface SupportTicket {
   priority: TicketPriority;
   status: TicketStatus;
   createdBy: string;
+  createdById?: string;
   assignedTo: string;
+  assignedAdminId?: string | null;
+  /** ISO waktu aktivitas terakhir (update tiket / pesan terbaru), untuk pengurutan */
+  lastActivityIso?: string;
   agentInitials: string;
   createdAt: string;
   updatedAt: string;

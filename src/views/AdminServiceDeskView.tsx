@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useKinetiq } from '../context/KinetiqContext';
 import type { TicketPriority, TicketStatus } from '../types';
 
@@ -20,49 +20,80 @@ export function AdminServiceDeskView() {
     toggleTheme,
     updateTicketMeta,
     sendTicketReply,
+    listSupportAdmins,
   } = useKinetiq();
 
   const [viewMode, setViewMode] = useState<'kanban' | 'table'>('kanban');
-  const [selectedId, setSelectedId] = useState<string>(tickets[0]?.id ?? 'KNQ-0042');
+  const [selectedId, setSelectedId] = useState<string>('');
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<TicketStatus | null>(null);
   const [noteDraft, setNoteDraft] = useState<string>('');
   const [replyDraft, setReplyDraft] = useState<string>('');
-  const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const [feedbackToast, setFeedbackToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [admins, setAdmins] = useState<{ id: string; name: string }[]>([]);
+  const [busy, setBusy] = useState(false);
 
   const selectedTicket = tickets.find((t) => t.id === selectedId) ?? tickets[0];
 
-  const triggerToast = (msg: string) => {
-    setFeedbackToast(msg);
-    setTimeout(() => setFeedbackToast(null), 2400);
+  useEffect(() => {
+    void listSupportAdmins().then(setAdmins);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Draf catatan mengikuti tiket yang dipilih (tidak tertimpa saat data diperbarui berkala)
+  useEffect(() => {
+    setNoteDraft(selectedTicket?.internalNote ?? '');
+    setReplyDraft('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTicket?.id]);
+
+  const triggerToast = (msg: string, error = false) => {
+    setFeedbackToast({ msg, error });
+    window.setTimeout(() => setFeedbackToast(null), error ? 4500 : 2400);
+  };
+
+  const runAction = async (fn: () => Promise<void>, successMsg: string) => {
+    setBusy(true);
+    try {
+      await fn();
+      triggerToast(successMsg);
+    } catch (err) {
+      triggerToast(err instanceof Error ? err.message : 'Aksi gagal. Coba lagi.', true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSelectTicket = (ticketId: string) => {
     setSelectedId(ticketId);
-    const found = tickets.find((t) => t.id === ticketId);
-    setNoteDraft(found?.internalNote ?? '');
   };
 
   const handleDropOnColumn = (colStatus: TicketStatus) => {
-    if (draggedId) {
-      updateTicketMeta(draggedId, { status: colStatus });
-      triggerToast(`Tiket ${draggedId} dipindahkan ke ${colStatus}`);
-    }
+    const id = draggedId;
     setDraggedId(null);
     setDragOverCol(null);
+    const t = tickets.find((x) => x.id === id);
+    if (!id || !t || t.status === colStatus) return;
+    void runAction(() => updateTicketMeta(id, { status: colStatus }), `Tiket ${id} dipindahkan ke ${colStatus}`);
   };
 
   const handleSaveNote = () => {
     if (!selectedTicket) return;
-    updateTicketMeta(selectedTicket.id, { internalNote: noteDraft });
-    triggerToast('Catatan internal disimpan');
+    void runAction(() => updateTicketMeta(selectedTicket.id, { internalNote: noteDraft }), 'Catatan internal disimpan');
   };
 
   const handleSendOfficialReply = () => {
-    if (!selectedTicket || !replyDraft.trim()) return;
-    sendTicketReply(selectedTicket.id, replyDraft, 'agent');
+    if (!selectedTicket || !replyDraft.trim() || busy) return;
+    const text = replyDraft;
     setReplyDraft('');
-    triggerToast(`Balasan resmi terkirim ke ${selectedTicket.createdBy}`);
+    void runAction(async () => {
+      try {
+        await sendTicketReply(selectedTicket.id, text);
+      } catch (err) {
+        setReplyDraft(text);
+        throw err;
+      }
+    }, `Balasan resmi terkirim ke ${selectedTicket.createdBy}`);
   };
 
   const getPriorityStripeClass = (priority: TicketPriority) => {
@@ -556,11 +587,10 @@ export function AdminServiceDeskView() {
                 <select
                   id="drawer-status"
                   value={selectedTicket.status}
+                  disabled={busy}
                   onChange={(e) => {
-                    updateTicketMeta(selectedTicket.id, {
-                      status: e.target.value as TicketStatus,
-                    });
-                    triggerToast(`Status ${selectedTicket.id} diperbarui`);
+                    const status = e.target.value as TicketStatus;
+                    void runAction(() => updateTicketMeta(selectedTicket.id, { status }), `Status ${selectedTicket.id} diperbarui`);
                   }}
                   className="w-full min-h-[40px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:border-cobalt-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt-blue"
                 >
@@ -583,11 +613,10 @@ export function AdminServiceDeskView() {
                 <select
                   id="drawer-priority"
                   value={selectedTicket.priority}
+                  disabled={busy}
                   onChange={(e) => {
-                    updateTicketMeta(selectedTicket.id, {
-                      priority: e.target.value as TicketPriority,
-                    });
-                    triggerToast(`Prioritas ${selectedTicket.id} diperbarui`);
+                    const priority = e.target.value as TicketPriority;
+                    void runAction(() => updateTicketMeta(selectedTicket.id, { priority }), `Prioritas ${selectedTicket.id} diperbarui`);
                   }}
                   className="w-full min-h-[40px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:border-cobalt-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt-blue"
                 >
@@ -608,16 +637,24 @@ export function AdminServiceDeskView() {
                 </label>
                 <select
                   id="drawer-agent"
-                  value={selectedTicket.assignedTo}
+                  value={selectedTicket.assignedAdminId ?? ''}
+                  disabled={busy}
                   onChange={(e) => {
-                    updateTicketMeta(selectedTicket.id, { assignedTo: e.target.value });
-                    triggerToast(`Tiket ditugaskan ke ${e.target.value}`);
+                    const id = e.target.value || null;
+                    const name = admins.find((a) => a.id === id)?.name ?? null;
+                    void runAction(
+                      () => updateTicketMeta(selectedTicket.id, { assignedAdminId: id, assignedName: name }),
+                      id ? `Tiket ditugaskan ke ${name}` : 'Penugasan dikosongkan',
+                    );
                   }}
                   className="w-full min-h-[40px] rounded-md bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-sm text-light-on-surface dark:text-dark-on-surface focus:border-cobalt-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt-blue"
                 >
-                  <option value="Arif (Support L2)">Arif (Support L2)</option>
-                  <option value="Maya (Support L1)">Maya (Support L1)</option>
-                  <option value="Budi (Tech Lead)">Budi (Tech Lead)</option>
+                  <option value="">Tim Support (belum ditugaskan)</option>
+                  {admins.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}{a.id === currentUser?.id ? ' (Anda)' : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -633,7 +670,7 @@ export function AdminServiceDeskView() {
                 </div>
                 <textarea
                   rows={2}
-                  value={noteDraft || selectedTicket.internalNote || ''}
+                  value={noteDraft}
                   onChange={(e) => setNoteDraft(e.target.value)}
                   placeholder="Tambahkan catatan tim internal..."
                   aria-label="Catatan internal"
@@ -642,7 +679,8 @@ export function AdminServiceDeskView() {
                 <button
                   type="button"
                   onClick={handleSaveNote}
-                  className="self-end rounded-full bg-light-surface-container-high dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs hover:border-sky-blue/60"
+                  disabled={busy || noteDraft === (selectedTicket.internalNote ?? '')}
+                  className="disabled:opacity-60 self-end min-h-[40px] rounded-full bg-light-surface-container-high dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-xs hover:border-sky-blue/60"
                 >
                   <span className="font-label text-label-sm">Simpan Catatan</span>
                 </button>
@@ -667,7 +705,8 @@ export function AdminServiceDeskView() {
                 <button
                   type="button"
                   onClick={handleSendOfficialReply}
-                  className="w-full min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-lg py-gutter-sm hover:brightness-110 transition-colors duration-state-change"
+                  disabled={busy || !replyDraft.trim() || selectedTicket.isClosed}
+                  className="disabled:opacity-60 w-full min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-lg py-gutter-sm hover:brightness-110 transition-colors duration-state-change"
                 >
                   <span className="font-label text-label-lg">Kirim Balasan</span>
                 </button>
@@ -684,10 +723,10 @@ export function AdminServiceDeskView() {
           aria-live="polite"
           className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 rounded-full bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface px-gutter-lg py-gutter-sm shadow-lg flex items-center gap-gutter-sm"
         >
-          <span className="material-symbols-outlined text-[18px] text-optimal" aria-hidden="true">
-            check_circle
+          <span className={`material-symbols-outlined text-[18px] ${feedbackToast.error ? 'text-critical' : 'text-optimal'}`} aria-hidden="true">
+            {feedbackToast.error ? 'error' : 'check_circle'}
           </span>
-          <span className="font-body text-body-sm whitespace-nowrap">{feedbackToast}</span>
+          <span className="font-body text-body-sm max-w-[80vw]">{feedbackToast.msg}</span>
         </div>
       )}
     </div>
