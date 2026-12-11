@@ -1,7 +1,15 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AppShell } from '../components/AppShell';
 import { useKinetiq } from '../context/KinetiqContext';
-import type { TicketStatus } from '../types';
+import type { TicketCategory, TicketStatus } from '../types';
+
+const CATEGORY_ICON: Record<TicketCategory, string> = {
+  Bug: 'bug_report',
+  'Permintaan Fitur': 'lightbulb',
+  Pertanyaan: 'help',
+  'Masalah Akun': 'manage_accounts',
+  'Sinkronisasi Perangkat': 'bluetooth_disabled',
+};
 
 const STATUS_STEPS: { status: TicketStatus; label: string }[] = [
   { status: 'Baru', label: 'Baru' },
@@ -20,25 +28,73 @@ export function DetailTiketView() {
     submitTicketRating,
     reopenTicket,
     updateTicketMeta,
+    navigate,
   } = useKinetiq();
 
-  const ticket = tickets.find((t) => t.id === selectedTicketId) ?? tickets[0];
+  const ticket = tickets.find((t) => t.id === selectedTicketId) ?? null;
   const [replyText, setReplyText] = useState('');
   const [attachedFile, setAttachedFile] = useState<string | null>(null);
   const [starRating, setStarRating] = useState<number>(ticket?.rating ?? 5);
   const [ratingComment, setRatingComment] = useState<string>(ticket?.ratingComment ?? '');
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const threadEndRef = useRef<HTMLDivElement>(null);
+  const messageCount = ticket?.messages.length ?? 0;
 
-  if (!ticket) return null;
+  // Gulir ke pesan terbaru saat ada pesan baru
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messageCount]);
+
+  const isAdmin = currentUser?.role === 'admin';
+  const isOwner = Boolean(ticket && currentUser && ticket.createdById === currentUser.id);
+
+  const runAction = async (fn: () => Promise<void>) => {
+    setActionError('');
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Aksi gagal. Coba lagi.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!ticket) {
+    return (
+      <AppShell kicker="PUSAT BANTUAN" title="Detail Tiket" backRoute="bantuan" backLabel="Kembali ke Pusat Bantuan">
+        <section className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-xl flex flex-col items-center text-center gap-gutter-md">
+          <span className="material-symbols-outlined text-[32px] text-light-primary dark:text-sky-blue" aria-hidden="true">search_off</span>
+          <p className="font-title text-title-md">Tiket tidak ditemukan</p>
+          <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Tiket mungkin masih dimuat atau Anda tidak memiliki akses.</p>
+          <button type="button" onClick={() => navigate('bantuan')} className="min-h-[44px] rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-xl font-label text-label-lg">
+            Kembali ke Pusat Bantuan
+          </button>
+        </section>
+      </AppShell>
+    );
+  }
 
   const activeStepIndex = STATUS_STEPS.findIndex((s) => s.status === ticket.status);
+  const canReply = !ticket.isClosed;
 
   const handleSendReply = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!replyText.trim()) return;
-    const senderType = currentUser?.role === 'admin' ? 'agent' : 'user';
-    sendTicketReply(ticket.id, replyText, senderType, attachedFile ?? undefined);
+    if (busy || (!replyText.trim() && !attachedFile)) return;
+    const text = replyText;
+    const file = attachedFile;
     setReplyText('');
     setAttachedFile(null);
+    void runAction(async () => {
+      try {
+        await sendTicketReply(ticket.id, text, file ?? undefined);
+      } catch (err) {
+        setReplyText(text); // kembalikan teks agar tidak hilang
+        setAttachedFile(file);
+        throw err;
+      }
+    });
   };
 
   const handleQuickAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -75,7 +131,7 @@ export function DetailTiketView() {
             <div className="flex flex-wrap items-center justify-between gap-gutter-xs">
               <span className="inline-flex items-center gap-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-xs">
                 <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
-                  bluetooth_disabled
+                  {CATEGORY_ICON[ticket.category] ?? 'help'}
                 </span>
                 <span className="font-label text-label-sm">{ticket.category}</span>
               </span>
@@ -93,6 +149,15 @@ export function DetailTiketView() {
             <h2 className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface text-pretty">
               {ticket.title}
             </h2>
+            <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-pre-line">
+              {ticket.description}
+            </p>
+            {ticket.bugSteps && (
+              <details className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <summary className="cursor-pointer font-label text-label-sm">Langkah reproduksi bug</summary>
+                <p className="whitespace-pre-line mt-gutter-xs">{ticket.bugSteps}</p>
+              </details>
+            )}
           </article>
         </section>
 
@@ -103,10 +168,11 @@ export function DetailTiketView() {
               <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant uppercase">
                 Progres Status
               </span>
-              {ticket.status !== 'Selesai' && (
+              {ticket.status !== 'Selesai' && (isOwner || isAdmin) && (
                 <button
                   type="button"
-                  onClick={() => updateTicketMeta(ticket.id, { status: 'Selesai' })}
+                  disabled={busy}
+                  onClick={() => void runAction(() => updateTicketMeta(ticket.id, { status: 'Selesai' }))}
                   className="font-label text-label-sm text-light-primary dark:text-sky-blue hover:underline"
                 >
                   Tandai Selesai
@@ -195,7 +261,7 @@ export function DetailTiketView() {
               <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Target SLA
               </span>
-              <span className="font-mono text-mono-md text-light-primary dark:text-sky-blue tabular-nums">
+              <span className={`font-mono text-mono-md tabular-nums ${ticket.slaBreached ? 'text-light-error dark:text-dark-error' : 'text-light-primary dark:text-sky-blue'}`}>
                 {ticket.slaText}
               </span>
             </div>
@@ -209,8 +275,12 @@ export function DetailTiketView() {
           </span>
 
           <div className="flex flex-col gap-gutter-md">
+            {ticket.messages.length === 0 && (
+              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant px-gutter-xs">Belum ada pesan.</p>
+            )}
             {ticket.messages.map((msg) => {
-              const isUser = msg.sender === 'user';
+              // Pesan milik akun yang sedang masuk selalu di kanan
+              const isUser = msg.senderName === 'Anda';
               return (
                 <div
                   key={msg.id}
@@ -225,7 +295,7 @@ export function DetailTiketView() {
                         : 'bg-light-surface-container-low dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface'
                     }`}
                   >
-                    <p className="font-body text-body-md text-pretty">{msg.text}</p>
+                    {msg.text && <p className="font-body text-body-md text-pretty whitespace-pre-line">{msg.text}</p>}
                     {msg.attachment && (
                       <div className="inline-flex items-center gap-gutter-xs rounded-md bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant/60 dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface px-gutter-sm py-gutter-xs w-fit">
                         <span
@@ -244,21 +314,33 @@ export function DetailTiketView() {
                 </div>
               );
             })}
+            <div ref={threadEndRef} />
           </div>
         </section>
+
+        {actionError && (
+          <p role="alert" className="rounded-md bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container px-gutter-md py-gutter-sm font-body text-body-sm">
+            {actionError}
+          </p>
+        )}
 
         {/* Resolved Rating Card */}
         {ticket.status === 'Selesai' && (
           <section aria-label="Penilaian layanan">
-            {ticket.isClosed ? (
+            {!ticket.isClosed && !isOwner ? (
+              <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Tiket ditandai selesai. Menunggu pelapor memberi penilaian dan menutup tiket.
+              </div>
+            ) : ticket.isClosed ? (
               <div className="rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container border border-optimal p-gutter-lg flex flex-col sm:flex-row items-center justify-between gap-gutter-md text-center sm:text-left">
                 <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">
                   Terima kasih atas penilaian Anda ({ticket.rating ?? starRating}/5). Tiket telah ditutup.
                 </span>
                 <button
                   type="button"
-                  onClick={() => reopenTicket(ticket.id)}
-                  className="min-h-[40px] inline-flex items-center justify-center rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-xs hover:border-sky-blue/60 whitespace-nowrap"
+                  disabled={busy}
+                  onClick={() => void runAction(() => reopenTicket(ticket.id))}
+                  className="min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-xs hover:border-sky-blue/60 whitespace-nowrap"
                 >
                   <span className="font-label text-label-sm">Buka Kembali Tiket</span>
                 </button>
@@ -315,7 +397,8 @@ export function DetailTiketView() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
                   <button
                     type="button"
-                    onClick={() => submitTicketRating(ticket.id, starRating, ratingComment)}
+                    disabled={busy}
+                    onClick={() => void runAction(() => submitTicketRating(ticket.id, starRating, ratingComment))}
                     className="min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-lg py-gutter-sm hover:brightness-110 transition-colors duration-state-change"
                   >
                     <span className="font-label text-label-lg">Tutup Tiket</span>
@@ -323,7 +406,8 @@ export function DetailTiketView() {
 
                   <button
                     type="button"
-                    onClick={() => reopenTicket(ticket.id)}
+                    disabled={busy}
+                    onClick={() => void runAction(() => reopenTicket(ticket.id))}
                     className="min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant px-gutter-lg py-gutter-sm hover:border-sky-blue/60 transition-colors duration-state-change"
                   >
                     <span className="font-label text-label-lg">Buka Kembali Tiket</span>
@@ -338,10 +422,15 @@ export function DetailTiketView() {
       {/* Bottom Reply Composer */}
       <form
         onSubmit={handleSendReply}
-        className="fixed bottom-0 left-0 lg:left-64 right-0 z-20 bg-light-surface-container-lowest/95 dark:bg-dark-surface-container-low/95 backdrop-blur-md border-t border-light-outline-variant dark:border-dark-outline-variant px-page-margin py-gutter-sm"
+        className="fixed bottom-0 left-0 lg:left-[264px] right-0 z-20 bg-light-surface-container-lowest/95 dark:bg-dark-surface-container-low/95 backdrop-blur-md border-t border-light-outline-variant dark:border-dark-outline-variant px-page-margin py-gutter-sm"
       >
-        <div className="max-w-5xl mx-auto flex flex-col gap-gutter-xs">
-          {attachedFile && (
+        <div className="max-w-6xl mx-auto flex flex-col gap-gutter-xs">
+          {!canReply && (
+            <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-xs">
+              Tiket sudah ditutup. Buka kembali tiket untuk melanjutkan percakapan.
+            </p>
+          )}
+          {canReply && attachedFile && (
             <div className="flex items-center justify-between gap-gutter-sm px-gutter-sm py-gutter-xs rounded-md bg-light-secondary-container/60 dark:bg-dark-secondary-container/60 w-fit">
               <span className="font-mono text-body-sm text-light-on-secondary-container dark:text-dark-on-secondary-container">
                 {attachedFile}
@@ -359,6 +448,7 @@ export function DetailTiketView() {
             </div>
           )}
 
+          {canReply && (
           <div className="flex items-center gap-gutter-sm">
             <label
               aria-label="Lampirkan file"
@@ -367,25 +457,27 @@ export function DetailTiketView() {
               <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
                 attach_file
               </span>
-              <input type="file" onChange={handleQuickAttach} className="sr-only" />
+              <input type="file" onChange={(e) => { handleQuickAttach(e); e.target.value = ''; }} className="sr-only" />
             </label>
 
             <input
               type="text"
               value={replyText}
               onChange={(e) => setReplyText(e.target.value)}
-              placeholder="Tulis balasan..."
+              placeholder={isAdmin ? 'Tulis balasan resmi untuk pelapor...' : 'Tulis balasan...'}
               aria-label="Tulis balasan"
               className="w-full min-h-[44px] rounded-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:border-cobalt-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt-blue"
             />
 
             <button
               type="submit"
-              className="min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-lg py-gutter-sm shrink-0 hover:brightness-110 transition-colors duration-state-change whitespace-nowrap"
+              disabled={busy || (!replyText.trim() && !attachedFile)}
+              className="min-h-[44px] disabled:opacity-60 inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-lg py-gutter-sm shrink-0 hover:brightness-110 transition-colors duration-state-change whitespace-nowrap"
             >
-              <span className="font-label text-label-lg">Kirim</span>
+              <span className="font-label text-label-lg">{busy ? 'Mengirim…' : 'Kirim'}</span>
             </button>
           </div>
+          )}
         </div>
       </form>
     </AppShell>

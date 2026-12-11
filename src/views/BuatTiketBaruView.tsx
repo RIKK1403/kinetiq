@@ -12,9 +12,9 @@ export function BuatTiketBaruView() {
   const [category, setCategory] = useState<TicketCategory>('Bug');
   const [priority, setPriority] = useState<TicketPriority>('Sedang');
   const [description, setDescription] = useState('');
-  const [bugSteps, setBugSteps] = useState(
-    '1. Buka menu Telemetri\n2. Hubungkan sensor Garmin via Bluetooth\n3. Ketuk Sinkronkan Ulang'
-  );
+  const [bugSteps, setBugSteps] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const [screenshots, setScreenshots] = useState<string[]>([]);
   const [telemetryConsent, setTelemetryConsent] = useState(true);
   const [createdTicketId, setCreatedTicketId] = useState<string | null>(null);
@@ -26,15 +26,20 @@ export function BuatTiketBaruView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !description.trim()) return;
-
+    if (submitting) return;
+    if (!title.trim() || !description.trim()) {
+      setSubmitError('Judul dan deskripsi wajib diisi.');
+      return;
+    }
+    setSubmitError('');
+    setSubmitting(true);
     try {
     const created = await createTicket({
       title: title.trim(),
       category,
       priority,
       description: description.trim(),
-      bugSteps: category === 'Bug' ? bugSteps : undefined,
+      bugSteps: category === 'Bug' && bugSteps.trim() ? bugSteps.trim() : undefined,
       screenshots,
       telemetryConsent,
     });
@@ -44,7 +49,8 @@ export function BuatTiketBaruView() {
       navigate('detail-tiket', { ticketId: created.id });
     }, 1100);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : 'Gagal membuat tiket.');
+      setSubmitError(error instanceof Error ? error.message : 'Gagal membuat tiket.');
+      setSubmitting(false);
     }
   };
 
@@ -181,6 +187,7 @@ export function BuatTiketBaruView() {
               rows={4}
               value={bugSteps}
               onChange={(e) => setBugSteps(e.target.value)}
+              placeholder={'1. Buka menu ...\n2. Ketuk ...\n3. Muncul error ...'}
               className="w-full rounded-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant px-gutter-md py-gutter-sm font-mono text-mono-md text-light-on-surface dark:text-dark-on-surface focus:border-cobalt-blue focus:outline-none focus-visible:ring-2 focus-visible:ring-cobalt-blue"
             />
           </div>
@@ -260,14 +267,20 @@ export function BuatTiketBaruView() {
           </span>
         </label>
 
+        {submitError && (
+          <p role="alert" className="rounded-md bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container px-gutter-md py-gutter-sm font-body text-body-sm">
+            {submitError}
+          </p>
+        )}
+
         {/* Action Buttons */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm pt-gutter-sm">
           <button
             type="submit"
-            disabled={Boolean(createdTicketId)}
+            disabled={Boolean(createdTicketId) || submitting}
             className="min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-xl py-gutter-md shadow-[0_0_20px_rgba(33,150,243,0.2)] hover:brightness-110 transition-colors duration-state-change ease-state-change disabled:opacity-60"
           >
-            <span className="font-label text-label-lg">Kirim Tiket</span>
+            <span className="font-label text-label-lg">{submitting ? 'Mengirim…' : 'Kirim Tiket'}</span>
           </button>
 
           <button

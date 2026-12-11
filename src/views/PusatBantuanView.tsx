@@ -14,18 +14,23 @@ export function PusatBantuanView() {
     const open = tickets.filter((t) => t.status === 'Baru' || t.status === 'Dalam Antrian').length;
     const inProgress = tickets.filter((t) => t.status === 'Diproses').length;
     const waiting = tickets.filter((t) => t.status === 'Menunggu Pengguna').length;
-    const done = tickets.filter((t) => t.status === 'Selesai').length + 4; // historical baseline
+    const done = tickets.filter((t) => t.status === 'Selesai').length;
     return { open, inProgress, waiting, done };
   }, [tickets]);
 
   const filteredTickets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return tickets.filter((t) => {
-      const matchesCat = activeCategory === 'semua' || t.category === activeCategory;
-      const haystack = `${t.id} ${t.title} ${t.category} ${t.description}`.toLowerCase();
-      const matchesQuery = !q || haystack.includes(q);
-      return matchesCat && matchesQuery;
-    });
+    return tickets
+      .filter((t) => {
+        const matchesCat = activeCategory === 'semua' || t.category === activeCategory;
+        const haystack = `${t.id} ${t.title} ${t.category} ${t.description} ${t.createdBy}`.toLowerCase();
+        const matchesQuery = !q || haystack.includes(q);
+        return matchesCat && matchesQuery;
+      })
+      // Tiket terbuka di atas, lalu berdasarkan aktivitas terakhir
+      .sort((a, b) =>
+        Number(a.status === 'Selesai') - Number(b.status === 'Selesai') ||
+        (b.lastActivityIso ?? '').localeCompare(a.lastActivityIso ?? ''));
   }, [tickets, activeCategory, searchQuery]);
 
   const categories: { key: CategoryFilter; label: string }[] = [
@@ -205,7 +210,7 @@ export function PusatBantuanView() {
                     </span>
                   </div>
                   <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                    {ticket.relativeTime}
+                    {ticket.messages.length} pesan · {ticket.relativeTime}
                   </span>
                 </div>
 
@@ -279,7 +284,9 @@ export function PusatBantuanView() {
                 Belum ada tiket
               </h2>
               <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-xs">
-                Tidak ada tiket pada kategori ini. Buat tiket baru jika Anda membutuhkan bantuan tim dukungan.
+                {tickets.length === 0
+                  ? 'Anda belum pernah membuat tiket. Buat tiket baru jika membutuhkan bantuan tim dukungan.'
+                  : 'Tidak ada tiket yang cocok dengan filter atau pencarian ini.'}
               </p>
             </div>
           </div>

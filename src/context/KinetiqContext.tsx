@@ -18,6 +18,7 @@ import type {
 } from '../types';
 import { canAccessRoute, ROLE_DEFAULT_ROUTE, ROLE_LABELS } from '../utils/rbac';
 import { supabase } from '../lib/supabase';
+import { describeDevice, decodeMessageBody, encodeMessageBody, mapTicketRow, slaDueFrom } from '../utils/tickets';
 import { buildWeekSchedule, mondayOf, toLocalISODate, type SessionRow } from '../utils/week';
 
 interface CreateTicketInput {
@@ -158,18 +159,15 @@ interface KinetiqContextValue {
   selectedTicketId: string;
   setSelectedTicketId: (id: string) => void;
   createTicket: (input: CreateTicketInput) => Promise<SupportTicket>;
-  sendTicketReply: (
-    ticketId: string,
-    text: string,
-    sender: 'user' | 'agent',
-    attachmentName?: string
-  ) => void;
+  sendTicketReply: (ticketId: string, text: string, attachmentName?: string) => Promise<void>;
   updateTicketMeta: (
     ticketId: string,
-    updates: Partial<Pick<SupportTicket, 'status' | 'priority' | 'assignedTo' | 'internalNote'>>
-  ) => void;
-  submitTicketRating: (ticketId: string, rating: number, comment: string) => void;
-  reopenTicket: (ticketId: string) => void;
+    updates: { status?: TicketStatus; priority?: TicketPriority; internalNote?: string; assignedAdminId?: string | null; assignedName?: string | null }
+  ) => Promise<void>;
+  submitTicketRating: (ticketId: string, rating: number, comment: string) => Promise<void>;
+  reopenTicket: (ticketId: string) => Promise<void>;
+  refreshTickets: () => Promise<void>;
+  listSupportAdmins: () => Promise<{ id: string; name: string }[]>;
 
   // Profile
   profile: ProfileState;
@@ -179,13 +177,6 @@ interface KinetiqContextValue {
 }
 
 const KinetiqContext = createContext<KinetiqContextValue | null>(null);
-
-function getAgentInitials(agentName: string): string {
-  if (agentName.startsWith('Arif')) return 'AR';
-  if (agentName.startsWith('Maya')) return 'MY';
-  if (agentName.startsWith('Budi')) return 'BD';
-  return 'AD';
-}
 
 function getInitialsFromName(name: string): string {
   const parts = name.trim().split(/\s+/);
@@ -454,16 +445,9 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
       statusLabel: profileRow.status_label ?? prev.statusLabel, vo2Max: String(profileRow.vo2_max ?? prev.vo2Max), restingHr: String(profileRow.resting_hr ?? prev.restingHr),
       baselineHrv: String(profileRow.baseline_hrv ?? prev.baselineHrv), weeklyDistanceTarget: String(profileRow.weekly_distance_target ?? prev.weeklyDistanceTarget),
       sleepDurationTarget: String(profileRow.sleep_duration_target ?? prev.sleepDurationTarget), maxHr: String(profileRow.max_hr ?? prev.maxHr) }));
-    let ticketQuery = supabase.from('tickets').select('*,ticket_messages(id,sender,body,created_at)').order('created_at', { ascending: false });
-    if (role !== 'admin') ticketQuery = ticketQuery.eq('created_by', userId);
-    const { data: ticketRows } = await ticketQuery;
     const { data: preferenceRow } = await supabase.from('user_preferences').select('auto_adapt_plan,acwr_risk_alert,share_telemetry_coach,daily_recovery_reminder').eq('user_id', userId).maybeSingle();
     if (preferenceRow) setProfile((prev) => ({ ...prev, preferences: { autoAdaptPlan: preferenceRow.auto_adapt_plan, acwrRiskAlert: preferenceRow.acwr_risk_alert, shareTelemetryCoach: preferenceRow.share_telemetry_coach, dailyRecoveryReminder: preferenceRow.daily_recovery_reminder } }));
-    if (ticketRows) setTickets(ticketRows.map((t) => ({ id:t.id,title:t.title,category:t.category,priority:t.priority,status:t.status,createdBy:userId,
-      assignedTo:'Tim Support',agentInitials:'AD',createdAt:t.created_at,updatedAt:t.updated_at,relativeTime:new Date(t.created_at).toLocaleString('id-ID'),
-      slaText:t.sla_due_at ? new Date(t.sla_due_at).toLocaleString('id-ID') : '—',slaBreached:t.sla_breached,description:t.description,bugSteps:t.bug_steps,
-      deviceInfo:t.device_info ?? '',telemetryConsent:t.telemetry_consent,internalNote:t.internal_note,rating:t.rating,ratingComment:t.rating_comment,isClosed:t.is_closed,
-      messages:(t.ticket_messages ?? []).map((m:any)=>({id:m.id,sender:m.sender,senderName:m.sender==='user'?'Anda':'Support',text:m.body,timestamp:new Date(m.created_at).toLocaleString('id-ID')})) })));
+    await fetchTickets({ id: userId, role } as AuthUser);
   };
 
   const login = async (identifier: string, password: string) => {
@@ -664,162 +648,205 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     if (error) setCheckedItemIds((prev) => (next ? prev.filter((x) => x !== itemId) : [...prev, itemId]));
   };
 
+  // ---------------------------------------------------------------
+  // Tiket & chat Pusat Bantuan
+  // ---------------------------------------------------------------
+  const fetchTickets = async (user: AuthUser) => {
+    const base = 'id,title,category,priority,status,created_by,description,bug_steps,device_info,telemetry_consent,internal_note,sla_due_at,sla_breached,rating,rating_comment,is_closed,created_at,updated_at';
+    const msgs = 'ticket_messages(id,sender,sender_user_id,body,created_at)';
+    const run = (cols: string) => {
+      let q = supabase.from('tickets').select(cols).order('created_at', { ascending: false });
+      if (user.role !== 'admin') q = q.eq('created_by', user.id);
+      return q;
+    };
+    // Kolom penugasan & nama pelapor butuh database/support-desk.sql; jika belum dijalankan, pakai kolom dasar.
+    let res = await run(`${base},assigned_admin_id,assigned_name,creator:users!tickets_created_by_fkey(name),${msgs}`);
+    if (res.error) res = await run(`${base},creator:users!tickets_created_by_fkey(name),${msgs}`);
+    if (res.error) res = await run(`${base},${msgs}`);
+    if (res.error) {
+      console.error('Gagal memuat tiket:', res.error.message);
+      return;
+    }
+    setTickets(((res.data ?? []) as any[]).map((row) => mapTicketRow(row, user.id)));
+  };
+
+  const refreshTickets = async () => {
+    if (currentUser) await fetchTickets(currentUser);
+  };
+
+  // Chat diperbarui otomatis: realtime (bila diaktifkan di support-desk.sql) + polling sebagai cadangan.
+  const supportRoutes: AppRoute[] = ['bantuan', 'detail-tiket', 'admin-desk', 'buat-tiket'];
+  const onSupportRoute = supportRoutes.includes(route);
+  useEffect(() => {
+    if (!currentUser) return;
+    let timer: number | undefined;
+    let pending = false;
+    const tick = () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      void fetchTickets(currentUser).finally(() => { pending = false; });
+    };
+    const channel = supabase
+      .channel(`tickets-${currentUser.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ticket_messages' }, tick)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, tick)
+      .subscribe();
+    const interval = onSupportRoute ? (route === 'detail-tiket' || route === 'admin-desk' ? 5000 : 15000) : 60000;
+    if (onSupportRoute) tick();
+    timer = window.setInterval(tick, interval);
+    const onFocus = () => tick();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      void supabase.removeChannel(channel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, currentUser?.role, route]);
+
+  const ticketDbError = (message: string) => {
+    const m = message.toLowerCase();
+    if (m.includes('row-level security') || m.includes('permission denied')) {
+      return 'Database menolak aksi ini (izin RLS). Jalankan database/support-desk.sql di Supabase SQL Editor.';
+    }
+    if (m.includes('assigned_admin_id') || m.includes('assigned_name')) {
+      return 'Kolom penugasan belum ada. Jalankan database/support-desk.sql di Supabase SQL Editor.';
+    }
+    return friendlyDbError(message);
+  };
+
   const createTicket = async (input: CreateTicketInput): Promise<SupportTicket> => {
     if (!currentUser) throw new Error('Silakan masuk kembali sebelum membuat tiket.');
-    const creatorName = currentUser.name;
-    const newTicket: SupportTicket = {
-      id: '',
-      title: input.title,
-      category: input.category,
-      priority: input.priority,
-      status: 'Baru',
-      createdBy: creatorName,
-      assignedTo: 'Arif (Support L2)',
-      agentInitials: 'AR',
-      createdAt: 'Baru saja',
-      updatedAt: 'Baru saja',
-      relativeTime: 'Baru saja',
-      slaText: 'Aktif · 4j 00m sisa',
-      description: input.description,
-      bugSteps: input.bugSteps,
-      deviceInfo: 'Chrome 131 · Android 15 · KINETIQ v2.4.1',
-      telemetryConsent: input.telemetryConsent,
-      screenshots: input.screenshots,
-      messages: [
-        {
-          id: `msg-${Date.now()}`,
-          sender: 'user',
-          senderName: creatorName,
-          text: input.description,
-          timestamp: 'Baru saja',
-          attachment:
-            input.screenshots && input.screenshots.length > 0
-              ? { name: input.screenshots[0], type: 'image' }
-              : undefined,
-        },
-      ],
-    };
-
-    const { data, error } = await supabase.from('tickets').insert({ title: input.title, category: input.category, priority: input.priority,
-      created_by: currentUser.id, description: input.description, bug_steps: input.bugSteps, device_info: newTicket.deviceInfo,
-      telemetry_consent: input.telemetryConsent }).select('id').single();
-    if (error || !data) throw new Error(error?.message ?? 'Tiket gagal disimpan.');
-    const savedTicket = { ...newTicket, id: data.id };
-    await supabase.from('ticket_messages').insert({ ticket_id: data.id, sender: 'user', sender_user_id: currentUser.id, body: input.description });
-    setTickets((prev) => [savedTicket, ...prev]);
+    const { data, error } = await supabase.from('tickets').insert({
+      title: input.title, category: input.category, priority: input.priority,
+      created_by: currentUser.id, description: input.description, bug_steps: input.bugSteps ?? null,
+      device_info: describeDevice(), telemetry_consent: input.telemetryConsent,
+      sla_due_at: slaDueFrom(input.priority),
+    }).select('id').single();
+    if (error || !data) throw new Error(ticketDbError(error?.message ?? 'Tiket gagal disimpan.'));
+    const attachmentNote = input.screenshots?.length ? input.screenshots.join(', ') : undefined;
+    const { error: msgError } = await supabase.from('ticket_messages').insert({
+      ticket_id: data.id, sender: 'user', sender_user_id: currentUser.id,
+      body: encodeMessageBody(input.description, attachmentNote),
+    });
+    if (msgError) console.warn('Pesan awal tiket gagal disimpan:', msgError.message);
+    await fetchTickets(currentUser);
     setSelectedTicketId(data.id);
-    return savedTicket;
+    const now = new Date().toISOString();
+    return mapTicketRow({
+      id: data.id, title: input.title, category: input.category, priority: input.priority, status: 'Baru',
+      created_by: currentUser.id, description: input.description, bug_steps: input.bugSteps ?? null, device_info: null,
+      telemetry_consent: input.telemetryConsent, internal_note: null, sla_due_at: slaDueFrom(input.priority), sla_breached: false,
+      rating: null, rating_comment: null, is_closed: false, created_at: now, updated_at: now,
+    }, currentUser.id);
   };
 
-  const sendTicketReply = (
-    ticketId: string,
-    text: string,
-    sender: 'user' | 'agent',
-    attachmentName?: string
-  ) => {
+  const sendTicketReply = async (ticketId: string, text: string, attachmentName?: string) => {
+    if (!currentUser) throw new Error('Silakan masuk kembali.');
     const trimmed = text.trim();
-    if (!trimmed) return;
-    setTickets((prev) =>
-      prev.map((ticket) => {
-        if (ticket.id !== ticketId) return ticket;
-        const nextStatus: TicketStatus =
-          sender === 'agent' && ticket.status === 'Baru'
-            ? 'Menunggu Pengguna'
-            : sender === 'user' && ticket.status === 'Menunggu Pengguna'
-              ? 'Diproses'
-              : ticket.status;
-        if (currentUser) {
-          void supabase.from('ticket_messages').insert({ ticket_id: ticketId, sender, sender_user_id: currentUser.id, body: trimmed });
-          if (nextStatus !== ticket.status) void supabase.from('tickets').update({ status: nextStatus }).eq('id', ticketId);
-        }
-        return {
-          ...ticket,
-          status: nextStatus,
-          updatedAt: 'Baru saja',
-          relativeTime: 'Baru saja',
-          messages: [
-            ...ticket.messages,
-            {
-              id: `msg-${Date.now()}`,
-              sender,
-              senderName:
-                sender === 'user'
-                  ? currentUser?.name ?? profile.name
-                  : currentUser?.role === 'admin'
-                    ? `${currentUser.name} (Admin Support)`
-                    : ticket.assignedTo,
-              text: trimmed,
-              timestamp: 'Baru saja',
-              attachment: attachmentName
-                ? { name: attachmentName, type: 'document' }
-                : undefined,
-            },
-          ],
-        };
-      })
-    );
-  };
+    if (!trimmed && !attachmentName) return;
+    const ticket = tickets.find((t) => t.id === ticketId);
+    if (!ticket) throw new Error('Tiket tidak ditemukan.');
+    if (ticket.isClosed) throw new Error('Tiket sudah ditutup. Buka kembali tiket untuk membalas.');
+    const sender: 'user' | 'agent' = currentUser.role === 'admin' ? 'agent' : 'user';
+    const body = encodeMessageBody(trimmed || '(lampiran)', attachmentName);
 
-  const updateTicketMeta = (
-    ticketId: string,
-    updates: Partial<Pick<SupportTicket, 'status' | 'priority' | 'assignedTo' | 'internalNote'>>
-  ) => {
-    if (currentUser) {
-      const dbUpdates: Record<string, unknown> = {};
-      if (updates.status) dbUpdates.status = updates.status;
-      if (updates.priority) dbUpdates.priority = updates.priority;
-      if (updates.internalNote !== undefined) dbUpdates.internal_note = updates.internalNote;
-      if (Object.keys(dbUpdates).length) void supabase.from('tickets').update(dbUpdates).eq('id', ticketId);
-      if (updates.status) void supabase.from('ticket_history').insert({ ticket_id: ticketId, changed_by: currentUser.id, field: 'status', new_value: updates.status });
-      if (updates.priority) void supabase.from('ticket_history').insert({ ticket_id: ticketId, changed_by: currentUser.id, field: 'priority', new_value: updates.priority });
+    // Tampilkan langsung (optimistis), lalu sinkronkan dengan database.
+    const tempId = `tmp-${Date.now()}`;
+    const decoded = decodeMessageBody(body);
+    setTickets((prev) => prev.map((t) => (t.id !== ticketId ? t : {
+      ...t, relativeTime: 'Baru saja',
+      messages: [...t.messages, { id: tempId, sender, senderName: 'Anda', text: decoded.text, attachment: decoded.attachment, timestamp: 'Mengirim…' }],
+    })));
+
+    const { error } = await supabase.from('ticket_messages').insert({ ticket_id: ticketId, sender, sender_user_id: currentUser.id, body });
+    if (error) {
+      setTickets((prev) => prev.map((t) => (t.id !== ticketId ? t : { ...t, messages: t.messages.filter((m) => m.id !== tempId) })));
+      throw new Error(ticketDbError(error.message));
     }
-    setTickets((prev) =>
-      prev.map((ticket) => {
-        if (ticket.id !== ticketId) return ticket;
-        const assignedTo = updates.assignedTo ?? ticket.assignedTo;
-        return {
-          ...ticket,
-          ...updates,
-          agentInitials: getAgentInitials(assignedTo),
-          updatedAt: 'Baru saja',
-          relativeTime: 'Baru saja',
-        };
-      })
-    );
+
+    // Alur status: admin membalas -> menunggu pengguna; pengguna membalas -> diproses kembali.
+    const nextStatus =
+      sender === 'agent' && ['Baru', 'Dalam Antrian', 'Diproses'].includes(ticket.status) ? 'Menunggu Pengguna'
+        : sender === 'user' && ticket.status === 'Menunggu Pengguna' ? 'Diproses'
+          : ticket.status;
+    if (nextStatus !== ticket.status) {
+      const { error: stErr } = await supabase.from('tickets').update({ status: nextStatus, updated_at: new Date().toISOString() }).eq('id', ticketId);
+      if (stErr) console.warn('Status tiket tidak diperbarui:', stErr.message);
+      else if (sender === 'agent') {
+        await supabase.from('ticket_history').insert({ ticket_id: ticketId, changed_by: currentUser.id, field: 'status', old_value: ticket.status, new_value: nextStatus });
+      }
+    }
+    await fetchTickets(currentUser);
   };
 
-  const submitTicketRating = (ticketId: string, rating: number, comment: string) => {
-    if (currentUser) void supabase.from('tickets').update({ rating, rating_comment: comment, status: 'Selesai', is_closed: true, closed_at: new Date().toISOString() }).eq('id', ticketId);
-    setTickets((prev) =>
-      prev.map((ticket) =>
-        ticket.id === ticketId
-          ? {
-              ...ticket,
-              status: 'Selesai',
-              rating,
-              ratingComment: comment,
-              isClosed: true,
-              updatedAt: 'Baru saja',
-            }
-          : ticket
-      )
-    );
+  const updateTicketMeta = async (
+    ticketId: string,
+    updates: { status?: TicketStatus; priority?: TicketPriority; internalNote?: string; assignedAdminId?: string | null; assignedName?: string | null }
+  ) => {
+    if (!currentUser) throw new Error('Silakan masuk kembali.');
+    const ticket = tickets.find((t) => t.id === ticketId);
+    if (!ticket) throw new Error('Tiket tidak ditemukan.');
+    const isAdmin = currentUser.role === 'admin';
+    const db: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (updates.status) {
+      db.status = updates.status;
+      if (updates.status === 'Selesai') db.closed_at = new Date().toISOString();
+      else { db.is_closed = false; db.closed_at = null; }
+    }
+    if (updates.priority) {
+      db.priority = updates.priority;
+      if (updates.priority !== ticket.priority) db.sla_due_at = slaDueFrom(updates.priority);
+    }
+    if (updates.internalNote !== undefined) {
+      if (!isAdmin) throw new Error('Catatan internal hanya untuk admin.');
+      db.internal_note = updates.internalNote.trim() || null;
+    }
+    if (updates.assignedAdminId !== undefined) {
+      if (!isAdmin) throw new Error('Penugasan hanya untuk admin.');
+      db.assigned_admin_id = updates.assignedAdminId;
+      db.assigned_name = updates.assignedName ?? null;
+    }
+    const { data, error } = await supabase.from('tickets').update(db).eq('id', ticketId).select('id');
+    if (error) throw new Error(ticketDbError(error.message));
+    if (!data?.length) throw new Error('Perubahan tidak tersimpan (izin database). Jalankan database/support-desk.sql.');
+    if (isAdmin) {
+      const history: { field: string; old_value: string | null; new_value: string | null }[] = [];
+      if (updates.status && updates.status !== ticket.status) history.push({ field: 'status', old_value: ticket.status, new_value: updates.status });
+      if (updates.priority && updates.priority !== ticket.priority) history.push({ field: 'priority', old_value: ticket.priority, new_value: updates.priority });
+      if (updates.assignedAdminId !== undefined) history.push({ field: 'assigned_to', old_value: ticket.assignedTo, new_value: updates.assignedName ?? 'Tim Support' });
+      if (history.length) {
+        await supabase.from('ticket_history').insert(history.map((h) => ({ ticket_id: ticketId, changed_by: currentUser.id, ...h })));
+      }
+    }
+    await fetchTickets(currentUser);
   };
 
-  const reopenTicket = (ticketId: string) => {
-    if (currentUser) void supabase.from('tickets').update({ status: 'Diproses', is_closed: false, closed_at: null }).eq('id', ticketId);
-    setTickets((prev) =>
-      prev.map((ticket) =>
-        ticket.id === ticketId
-          ? {
-              ...ticket,
-              status: 'Diproses',
-              isClosed: false,
-              updatedAt: 'Baru saja',
-            }
-          : ticket
-      )
-    );
+  const submitTicketRating = async (ticketId: string, rating: number, comment: string) => {
+    if (!currentUser) throw new Error('Silakan masuk kembali.');
+    const { data, error } = await supabase.from('tickets').update({
+      rating, rating_comment: comment.trim() || null, status: 'Selesai', is_closed: true,
+      closed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }).eq('id', ticketId).select('id');
+    if (error) throw new Error(ticketDbError(error.message));
+    if (!data?.length) throw new Error('Penilaian tidak tersimpan (izin database).');
+    await fetchTickets(currentUser);
+  };
+
+  const reopenTicket = async (ticketId: string) => {
+    if (!currentUser) throw new Error('Silakan masuk kembali.');
+    const { data, error } = await supabase.from('tickets').update({
+      status: 'Diproses', is_closed: false, closed_at: null, rating: null, rating_comment: null, updated_at: new Date().toISOString(),
+    }).eq('id', ticketId).select('id');
+    if (error) throw new Error(ticketDbError(error.message));
+    if (!data?.length) throw new Error('Tiket tidak dapat dibuka kembali (izin database).');
+    await fetchTickets(currentUser);
+  };
+
+  const listSupportAdmins = async (): Promise<{ id: string; name: string }[]> => {
+    if (currentUser?.role !== 'admin') return [];
+    const { data } = await supabase.from('users').select('id,name').eq('role', 'admin').eq('is_active', true).order('name');
+    return (data ?? []) as { id: string; name: string }[];
   };
 
   const syncSensors = () => {
@@ -908,6 +935,8 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
         updateTicketMeta,
         submitTicketRating,
         reopenTicket,
+        refreshTickets,
+        listSupportAdmins,
         profile,
         syncSensors,
         updateProfile,

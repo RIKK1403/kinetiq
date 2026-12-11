@@ -35,11 +35,13 @@ update public.users set role = 'admin' where email = 'admin@domain-anda.com';
 3. `database/fix-login.sql` (menambal akun lama + fungsi cadangan profil)
 4. `database/flow-athletes.sql` (tambah atlet, check-in harian, adaptasi sesi)
 5. `database/performance-tests.sql` (tabel hasil Tes Performa + RLS)
+6. `database/support-desk.sql` (Pusat Bantuan: penugasan admin, izin chat, realtime)
 
 ## Alur aplikasi
 
 - **Pelatih**: Dashboard Pelatih → *Tambah Atlet* (isi email akun atlet agar tertaut) → *Rencana* → pilih atlet → *Tambah Sesi*.
 - **Atlet**: daftar dengan role Atlet → pelatih menambahkannya lewat email → *Rencana*: check-in harian (kesiapan, HRV, detak istirahat, DOMS) → saran adaptasi muncul pada sesi intensitas tinggi bila kesiapan/ACWR kurang ideal.
 - **Tes Performa** (menu *Tes*, untuk Pelatih & Atlet): katalog 101 tes dari buku *101 Performance Evaluation Tests* (Brian Mackenzie). 23 tes populer punya kalkulator otomatis (VO2max Cooper/Beep Test/Rockport, Harvard Step, RAST, Illinois, Sit & Reach, BMI, Sergeant Jump, Press-up, dll.) lengkap dengan penilaian norma dari buku; tes lain bisa dicatat manual. Hasil tersimpan per atlet beserta riwayat dan grafik tren.
+- **Pusat Bantuan**: pengguna membuat tiket dan chat dengan admin; admin membalas, mengubah status/prioritas, dan menugaskan tiket di Service Desk. Chat diperbarui otomatis (realtime + polling 5 detik). Status otomatis: admin membalas → *Menunggu Pengguna*, pengguna membalas → *Diproses*. Tiket ditutup setelah pelapor memberi penilaian.
 - Semua angka (total atlet, rata-rata tim, atlet berisiko, ACWR, DOMS) dihitung dari database, bukan data contoh.
 - ACWR = beban 7 hari terakhir dibanding rata-rata beban mingguan 28 hari (beban = durasi x faktor intensitas).
