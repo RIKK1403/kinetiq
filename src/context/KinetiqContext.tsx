@@ -9,6 +9,7 @@ import type {
   ProfileState,
   RecoveryCheckItem,
   SupportTicket,
+  TestResult,
   TicketCategory,
   TicketPriority,
   TicketStatus,
@@ -41,6 +42,20 @@ interface AddAthleteInput {
   name: string;
   sport: string;
   email?: string;
+}
+
+export interface SaveTestResultInput {
+  athleteId: string;
+  testCode: string;
+  testName: string;
+  testDate: string;
+  inputs: Record<string, number | string>;
+  score: number;
+  unit: string;
+  displayScore?: string;
+  ratingLabel?: string | null;
+  ratingTone?: TestResult['ratingTone'];
+  notes?: string;
 }
 
 interface DailyCheckInInput {
@@ -128,6 +143,12 @@ interface KinetiqContextValue {
   keepOriginalSchedule: () => Promise<void>;
   addTrainingSession: (input: AddTrainingSessionInput) => Promise<void>;
 
+  // Performance Tests
+  testResults: TestResult[];
+  testResultsError: string | null;
+  saveTestResult: (input: SaveTestResultInput) => Promise<void>;
+  deleteTestResult: (id: string) => Promise<void>;
+
   // Recovery Checklist
   recoveryChecklist: RecoveryCheckItem[];
   toggleRecoveryItem: (id: string) => Promise<void>;
@@ -199,6 +220,8 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
   const [recoveryItems, setRecoveryItems] = useState<{ id: number; label: string; subtitle: string; icon: string }[]>([]);
   const [checkedItemIds, setCheckedItemIds] = useState<number[]>([]);
   const [isDataLoading, setIsDataLoading] = useState(false);
+  const [testResults, setTestResults] = useState<TestResult[]>([]);
+  const [testResultsError, setTestResultsError] = useState<string | null>(null);
 
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
 
@@ -321,11 +344,13 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     if (!rows.length) {
       setAthletes([]);
       setSessionsRaw([]);
+      setTestResults([]);
       setSelectedTrendAthleteId(null);
       return;
     }
 
     const ids = rows.map((a) => a.id);
+    void loadTestResults(ids);
     const [{ data: metrics }, { data: sessions }] = await Promise.all([
       supabase.from('athlete_daily_metrics').select('*').in('athlete_id', ids)
         .gte('metric_date', toLocalISODate(since)).order('metric_date', { ascending: false }),
@@ -364,10 +389,56 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     setSelectedTrendAthleteId((prev) => (keepSelection && prev && rows.some((r) => r.id === prev) ? prev : rows[0].id));
   };
 
+  const loadTestResults = async (athleteIds: string[]) => {
+    const { data, error } = await supabase.from('performance_test_results')
+      .select('id,athlete_id,test_code,test_name,test_date,inputs,score,unit,display_score,rating_label,rating_tone,notes,created_at')
+      .in('athlete_id', athleteIds)
+      .order('test_date', { ascending: false })
+      .order('created_at', { ascending: false });
+    if (error) {
+      const m = error.message.toLowerCase();
+      setTestResultsError(m.includes('does not exist') || m.includes('schema cache') || m.includes('could not find')
+        ? 'Tabel hasil tes belum ada. Jalankan database/performance-tests.sql di Supabase SQL Editor.'
+        : friendlyDbError(error.message));
+      setTestResults([]);
+      return;
+    }
+    setTestResultsError(null);
+    setTestResults((data ?? []).map((r) => ({
+      id: r.id, athleteId: r.athlete_id, testCode: r.test_code, testName: r.test_name, testDate: r.test_date,
+      inputs: (r.inputs ?? {}) as TestResult['inputs'], score: Number(r.score), unit: r.unit,
+      displayScore: r.display_score, ratingLabel: r.rating_label, ratingTone: r.rating_tone, notes: r.notes, createdAt: r.created_at,
+    })));
+  };
+
+  const saveTestResult = async (input: SaveTestResultInput) => {
+    if (!currentUser) throw new Error('Silakan masuk kembali.');
+    const { error } = await supabase.from('performance_test_results').insert({
+      athlete_id: input.athleteId, test_code: input.testCode, test_name: input.testName, test_date: input.testDate,
+      inputs: input.inputs, score: input.score, unit: input.unit, display_score: input.displayScore ?? null,
+      rating_label: input.ratingLabel ?? null, rating_tone: input.ratingTone ?? null,
+      notes: input.notes?.trim() || null, recorded_by: currentUser.id,
+    });
+    if (error) {
+      const m = error.message.toLowerCase();
+      if (m.includes('does not exist') || m.includes('schema cache')) {
+        throw new Error('Tabel hasil tes belum ada. Jalankan database/performance-tests.sql di Supabase SQL Editor.');
+      }
+      throw new Error(friendlyDbError(error.message));
+    }
+    await loadTestResults(athletes.map((a) => a.id));
+  };
+
+  const deleteTestResult = async (id: string) => {
+    const { error } = await supabase.from('performance_test_results').delete().eq('id', id);
+    if (error) throw new Error(friendlyDbError(error.message));
+    setTestResults((prev) => prev.filter((r) => r.id !== id));
+  };
+
   const loadUserData = async (userId: string, role: UserRole) => {
     // Hapus data lama dari memori; tampilan setelah login hanya berisi data yang diizinkan RLS.
     setIsDataLoading(true);
-    setAthletes([]); setSessionsRaw([]); setRecoveryItems([]); setCheckedItemIds([]); setTickets([]); setSelectedTrendAthleteId(null);
+    setAthletes([]); setSessionsRaw([]); setTestResults([]); setTestResultsError(null); setRecoveryItems([]); setCheckedItemIds([]); setTickets([]); setSelectedTrendAthleteId(null);
     setProfile((prev) => ({ ...prev, vo2Max: '—', restingHr: '—', baselineHrv: '—', weeklyDistanceTarget: '—', sleepDurationTarget: '—', maxHr: '—', garminSyncLabel: 'Belum terhubung', garminBattery: '—', polarStatusLabel: 'Belum terhubung', polarBattery: '—' }));
     try {
       await loadAthleteData(userId, role);
@@ -823,6 +894,10 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
         acceptTodayAdvice,
         keepOriginalSchedule,
         addTrainingSession,
+        testResults,
+        testResultsError,
+        saveTestResult,
+        deleteTestResult,
         recoveryChecklist,
         toggleRecoveryItem,
         tickets,

@@ -13,6 +13,7 @@ import { ProfilView } from './views/ProfilView';
 import { PusatBantuanView } from './views/PusatBantuanView';
 import { RencanaLatihanView } from './views/RencanaLatihanView';
 import { RisikoCederaView } from './views/RisikoCederaView';
+import { TesPerformaView } from './views/TesPerformaView';
 import { ROLE_DEFAULT_ROUTE, ROLE_LABELS } from './utils/rbac';
 
 function KinetiqRouter() {
@@ -60,6 +61,8 @@ function KinetiqRouter() {
       return <RencanaLatihanView />;
     case 'tren':
       return <RisikoCederaView />;
+    case 'tes':
+      return <TesPerformaView />;
     case 'bantuan':
       return <PusatBantuanView />;
     case 'buat-tiket':
