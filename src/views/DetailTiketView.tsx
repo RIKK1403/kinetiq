@@ -124,7 +124,7 @@ export function DetailTiketView() {
       backLabel="Kembali ke Pusat Bantuan"
       hideBottomNav
     >
-      <div className="pb-20 flex flex-col gap-gutter-lg">
+      <div className="pb-36 lg:pb-28 flex flex-col gap-gutter-lg">
         {/* Ticket Header Card */}
         <section aria-label="Ringkasan tiket">
           <article className="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg flex flex-col gap-gutter-md">
@@ -314,7 +314,7 @@ export function DetailTiketView() {
                 </div>
               );
             })}
-            <div ref={threadEndRef} />
+            <div ref={threadEndRef} className="scroll-mb-40" aria-hidden="true" />
           </div>
         </section>
 
