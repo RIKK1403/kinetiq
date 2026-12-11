@@ -7,14 +7,14 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 };
 
 export const ROLE_DESCRIPTIONS: Record<UserRole, string> = {
-  pelatih: 'Akses Dashboard Pelatih, Rencana Latihan, Risiko Cedera, Pusat Bantuan & Profil',
-  atlet: 'Akses Rencana Latihan, Risiko Cedera Pribadi, Pusat Bantuan & Profil',
+  pelatih: 'Akses Dashboard Pelatih, Rencana Latihan, Risiko Cedera, Tes Performa, Pusat Bantuan & Profil',
+  atlet: 'Akses Rencana Latihan, Risiko Cedera Pribadi, Tes Performa, Pusat Bantuan & Profil',
   admin: 'Akses Admin Service Desk (Kanban & Tabel), Detail Tiket, Pusat Bantuan & Profil',
 };
 
 export const ROLE_ALLOWED_ROUTES: Record<UserRole, AppRoute[]> = {
-  pelatih: ['kesiapan', 'rencana', 'tren', 'bantuan', 'buat-tiket', 'detail-tiket', 'profil'],
-  atlet: ['rencana', 'tren', 'bantuan', 'buat-tiket', 'detail-tiket', 'profil'],
+  pelatih: ['kesiapan', 'rencana', 'tren', 'tes', 'bantuan', 'buat-tiket', 'detail-tiket', 'profil'],
+  atlet: ['rencana', 'tren', 'tes', 'bantuan', 'buat-tiket', 'detail-tiket', 'profil'],
   admin: ['admin-desk', 'bantuan', 'detail-tiket', 'profil'],
 };
 

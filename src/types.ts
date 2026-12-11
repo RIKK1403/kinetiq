@@ -11,6 +11,7 @@ export type AppRoute =
   | 'kesiapan'
   | 'rencana'
   | 'tren'
+  | 'tes'
   | 'bantuan'
   | 'buat-tiket'
   | 'detail-tiket'
@@ -158,4 +159,20 @@ export interface ProfileState {
     shareTelemetryCoach: boolean;
     dailyRecoveryReminder: boolean;
   };
+}
+
+export interface TestResult {
+  id: string;
+  athleteId: string;
+  testCode: string;
+  testName: string;
+  testDate: string;
+  inputs: Record<string, number | string>;
+  score: number;
+  unit: string;
+  displayScore?: string | null;
+  ratingLabel?: string | null;
+  ratingTone?: 'top' | 'good' | 'mid' | 'low' | 'poor' | null;
+  notes?: string | null;
+  createdAt: string;
 }
