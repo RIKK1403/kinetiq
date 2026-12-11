@@ -14,6 +14,7 @@ import { PusatBantuanView } from './views/PusatBantuanView';
 import { RencanaLatihanView } from './views/RencanaLatihanView';
 import { RisikoCederaView } from './views/RisikoCederaView';
 import { TesPerformaView } from './views/TesPerformaView';
+import { UpdateBanner } from './components/UpdateBanner';
 import { ROLE_DEFAULT_ROUTE, ROLE_LABELS } from './utils/rbac';
 
 function KinetiqRouter() {
@@ -82,6 +83,7 @@ export default function App() {
   return (
     <KinetiqProvider>
       <KinetiqRouter />
+      <UpdateBanner />
     </KinetiqProvider>
   );
 }
