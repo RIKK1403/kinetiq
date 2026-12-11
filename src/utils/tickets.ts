@@ -106,7 +106,9 @@ export function mapTicketRow(t: TicketRow, viewerId: string): SupportTicket {
       } satisfies TicketMessage;
     });
   const lastActivity = [t.updated_at, ...(t.ticket_messages ?? []).map((m) => m.created_at)].sort().at(-1) ?? t.updated_at;
-  const sla = slaInfo(t.sla_due_at, t.status === 'Selesai');
+  // Tiket lama tanpa sla_due_at: hitung dari waktu dibuat + target prioritas
+  const slaDue = t.sla_due_at ?? new Date(new Date(t.created_at).getTime() + SLA_HOURS[t.priority] * 3_600_000).toISOString();
+  const sla = slaInfo(slaDue, t.status === 'Selesai');
   return {
     id: t.id,
     title: t.title,
