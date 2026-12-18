@@ -12,6 +12,7 @@ export type AppRoute =
   | 'rencana'
   | 'tren'
   | 'tes'
+  | 'feedback'
   | 'bantuan'
   | 'buat-tiket'
   | 'detail-tiket'
@@ -178,5 +179,50 @@ export interface TestResult {
   ratingLabel?: string | null;
   ratingTone?: 'top' | 'good' | 'mid' | 'low' | 'poor' | null;
   notes?: string | null;
+  createdAt: string;
+}
+
+/** Akun atlet terdaftar yang bisa dipilih pelatih (email disamarkan oleh database). */
+export interface AthleteAccountOption {
+  userId: string;
+  name: string;
+  emailMasked: string;
+  athleteId: string | null;
+  sport: string | null;
+  /** jumlah pelatih yang sudah diterima atlet ini */
+  coachCount: number;
+  /** status relasi dengan pelatih yang sedang masuk */
+  myStatus: 'pending' | 'accepted' | null;
+}
+
+/** Atlet yang sudah dipilih pelatih tetapi belum menerima permintaan. */
+export interface PendingAthlete {
+  id: string;
+  name: string;
+  sport: string;
+  requestedAt: string;
+}
+
+/** Pelatih milik atlet yang sedang masuk. */
+export interface CoachLink {
+  coachId: string;
+  name: string;
+  status: 'pending' | 'accepted';
+  createdAt: string;
+  acceptedAt: string | null;
+}
+
+export type FeedbackCategory = 'umum' | 'latihan' | 'teknik' | 'pemulihan' | 'mental' | 'nutrisi';
+
+export interface FeedbackMessage {
+  id: string;
+  athleteId: string;
+  coachId: string;
+  authorId: string;
+  category: FeedbackCategory;
+  rating: number | null;
+  sessionId: string | null;
+  body: string;
+  readAt: string | null;
   createdAt: string;
 }

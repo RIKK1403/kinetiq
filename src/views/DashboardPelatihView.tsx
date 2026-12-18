@@ -1,15 +1,18 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppShell } from '../components/AppShell';
 import { useKinetiq } from '../context/KinetiqContext';
 import { BTN_PRIMARY, BTN_SECONDARY, ERROR_BOX, INFO_CARD, INPUT_CLASS, LABEL_CLASS, MODAL_OVERLAY, MODAL_PANEL } from '../components/formStyles';
-import type { Athlete, ReadinessStatus } from '../types';
+import type { Athlete, AthleteAccountOption, ReadinessStatus } from '../types';
 
 type FilterStatus = 'semua' | ReadinessStatus;
 type SortMode = 'acwr' | 'readiness';
 
 export function DashboardPelatihView() {
-  const { athletes, navigate, isDataLoading, addAthlete, removeAthlete } = useKinetiq();
+  const { athletes, navigate, isDataLoading, addAthlete, removeAthlete, pendingAthletes } = useKinetiq();
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [addMode, setAddMode] = useState<'pilih' | 'manual'>('pilih');
+  const [addNotice, setAddNotice] = useState('');
+  const [cancelingId, setCancelingId] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [newSport, setNewSport] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -18,7 +21,7 @@ export function DashboardPelatihView() {
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const openAdd = () => {
-    setNewName(''); setNewSport(''); setNewEmail(''); setFormError(''); setIsAddOpen(true);
+    setNewName(''); setNewSport(''); setNewEmail(''); setFormError(''); setAddMode('pilih'); setIsAddOpen(true);
   };
 
   const handleAddAthlete = async (e: React.FormEvent) => {
@@ -30,10 +33,24 @@ export function DashboardPelatihView() {
     try {
       await addAthlete({ name: newName, sport: newSport, email: newEmail });
       setIsAddOpen(false);
+      setAddNotice(newEmail.trim()
+        ? 'Permintaan terkirim. Atlet akan masuk tim setelah menerima permintaan Anda di menu Feedback.'
+        : 'Atlet ditambahkan ke tim.');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Atlet gagal ditambahkan.');
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const handleCancelRequest = async (id: string) => {
+    setCancelingId(id);
+    try {
+      await removeAthlete(id);
+    } catch (err) {
+      setAddNotice(err instanceof Error ? err.message : 'Permintaan gagal dibatalkan.');
+    } finally {
+      setCancelingId(null);
     }
   };
 
@@ -153,6 +170,44 @@ export function DashboardPelatihView() {
         </button>
       </section>
 
+      {addNotice && (
+        <p role="status" className="rounded-md bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container px-gutter-md py-gutter-sm font-body text-body-sm flex items-start justify-between gap-gutter-sm">
+          <span>{addNotice}</span>
+          <button type="button" onClick={() => setAddNotice('')} aria-label="Tutup pemberitahuan" className="material-symbols-outlined text-[18px] shrink-0">close</button>
+        </p>
+      )}
+
+      {pendingAthletes.length > 0 && (
+        <section aria-label="Menunggu persetujuan atlet" className="rounded-lg border border-dashed border-light-outline-variant dark:border-dark-outline-variant p-gutter-md flex flex-col gap-gutter-sm">
+          <div className="flex items-center gap-gutter-xs">
+            <span className="material-symbols-outlined text-[18px] text-warning" aria-hidden="true">hourglass_top</span>
+            <span className="font-label text-label-sm uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Menunggu persetujuan atlet ({pendingAthletes.length})
+            </span>
+          </div>
+          <ul className="flex flex-col gap-gutter-xs">
+            {pendingAthletes.map((p) => (
+              <li key={p.id} className="flex items-center justify-between gap-gutter-sm rounded-md bg-light-surface-container-low dark:bg-dark-surface-container px-gutter-md py-gutter-sm">
+                <span className="flex flex-col min-w-0">
+                  <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">{p.name}</span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                    {p.sport} · dikirim {new Date(p.requestedAt).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  disabled={cancelingId === p.id}
+                  onClick={() => void handleCancelRequest(p.id)}
+                  className="min-h-[40px] px-gutter-md font-label text-label-lg text-critical hover:underline disabled:opacity-60 shrink-0"
+                >
+                  {cancelingId === p.id ? 'Membatalkan…' : 'Batalkan'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* Search Bar & Filter Chips */}
       <section aria-label="Pencarian dan filter atlet" className="flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-md">
         <div className="relative flex-1 md:max-w-md">
@@ -231,7 +286,7 @@ export function DashboardPelatihView() {
             <span className="material-symbols-outlined text-[32px] text-light-primary dark:text-sky-blue" aria-hidden="true">group_add</span>
             <p className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Belum ada atlet</p>
             <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
-              Tambahkan atlet pertama Anda. Isi email akun atlet yang sudah mendaftar agar ia bisa melihat rencana latihan dan melakukan check-in harian.
+              Pilih atlet dari daftar akun yang sudah terdaftar di KINETIQ. Setelah atlet menerima permintaan Anda, rencana latihan dan check-in hariannya muncul di sini.
             </p>
             <button type="button" onClick={openAdd} className={BTN_PRIMARY}>
               <span className="font-label text-label-lg">+ Tambah Atlet</span>
@@ -428,6 +483,18 @@ export function DashboardPelatihView() {
               onClick={() => {
                 const athleteId = selectedAthlete.id;
                 setSelectedAthlete(null);
+                navigate('feedback', { athleteId });
+              }}
+              className={BTN_SECONDARY}
+            >
+              <span className="font-label text-label-lg">Beri Feedback</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const athleteId = selectedAthlete.id;
+                setSelectedAthlete(null);
                 navigate('tren', { athleteId });
               }}
               className="min-h-[44px] inline-flex items-center justify-center rounded-full bg-light-primary dark:bg-dark-primary-container text-light-on-primary dark:text-dark-on-primary-container px-gutter-xl py-gutter-md hover:brightness-110 transition-colors duration-state-change"
@@ -437,6 +504,12 @@ export function DashboardPelatihView() {
 
             {formError && <p role="alert" className={ERROR_BOX}>{formError}</p>}
             {confirmDelete ? (
+              <div className="flex flex-col gap-gutter-sm">
+              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {selectedAthlete.linked
+                  ? 'Hanya hubungan Anda dengan atlet ini yang dihapus. Akun, data, dan pelatih lain atlet tetap ada.'
+                  : 'Atlet tanpa akun ini beserta datanya akan dihapus bila tidak ada pelatih lain.'}
+              </p>
               <div className="grid grid-cols-2 gap-gutter-sm">
                 <button type="button" onClick={() => void handleRemove(selectedAthlete.id)} className={BTN_PRIMARY}>
                   <span className="font-label text-label-lg">Ya, hapus</span>
@@ -444,6 +517,7 @@ export function DashboardPelatihView() {
                 <button type="button" onClick={() => setConfirmDelete(false)} className={BTN_SECONDARY}>
                   <span className="font-label text-label-lg">Batal</span>
                 </button>
+              </div>
               </div>
             ) : (
               <button type="button" onClick={() => setConfirmDelete(true)} className="min-h-[40px] font-label text-label-lg text-critical hover:underline">
@@ -465,59 +539,242 @@ export function DashboardPelatihView() {
           }}
           className={MODAL_OVERLAY}
         >
-          <form onSubmit={handleAddAthlete} className={MODAL_PANEL}>
+          <div className={`${MODAL_PANEL} max-h-[90vh] overflow-y-auto`}>
             <h2 id="add-athlete-title" className="font-headline text-headline-sm text-light-on-surface dark:text-dark-on-surface">
               Tambah Atlet
             </h2>
-            <div className="flex flex-col gap-gutter-xs">
-              <label htmlFor="athlete-email" className={LABEL_CLASS}>Email akun atlet (opsional)</label>
-              <input
-                id="athlete-email"
-                type="email"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                placeholder="atlet@email.com"
-                className={INPUT_CLASS}
+            <div role="tablist" aria-label="Cara menambah atlet" className="grid grid-cols-2 gap-gutter-xs rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high p-gutter-xs">
+              {([['pilih', 'Pilih dari Akun'], ['manual', 'Input Manual']] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={addMode === key}
+                  onClick={() => { setFormError(''); setAddMode(key); }}
+                  className={`min-h-[40px] rounded-full font-label text-label-lg transition-colors duration-state-change ${
+                    addMode === key
+                      ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface shadow-sm'
+                      : 'text-light-on-surface-variant dark:text-dark-on-surface-variant'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {addMode === 'pilih' ? (
+              <AthletePicker
+                onDone={(message) => { setIsAddOpen(false); setAddNotice(message); }}
+                onCancel={() => setIsAddOpen(false)}
               />
-              <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                Jika diisi, atlet bisa masuk dan melihat rencananya sendiri. Atlet harus sudah mendaftar dengan role Atlet.
-              </p>
-            </div>
-            <div className="flex flex-col gap-gutter-xs">
-              <label htmlFor="athlete-name" className={LABEL_CLASS}>Nama atlet</label>
-              <input
-                id="athlete-name"
-                type="text"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Kosongkan untuk memakai nama akun"
-                className={INPUT_CLASS}
-              />
-            </div>
-            <div className="flex flex-col gap-gutter-xs">
-              <label htmlFor="athlete-sport" className={LABEL_CLASS}>Cabang olahraga</label>
-              <input
-                id="athlete-sport"
-                type="text"
-                required
-                value={newSport}
-                onChange={(e) => setNewSport(e.target.value)}
-                placeholder="Contoh: Lari Jarak Jauh"
-                className={INPUT_CLASS}
-              />
-            </div>
-            {formError && <p role="alert" className={ERROR_BOX}>{formError}</p>}
-            <div className="grid grid-cols-2 gap-gutter-sm pt-gutter-xs">
-              <button type="submit" disabled={isSaving} className={BTN_PRIMARY}>
-                <span className="font-label text-label-lg">{isSaving ? 'Menyimpan…' : 'Simpan Atlet'}</span>
-              </button>
-              <button type="button" disabled={isSaving} onClick={() => setIsAddOpen(false)} className={BTN_SECONDARY}>
-                <span className="font-label text-label-lg">Batal</span>
-              </button>
-            </div>
-          </form>
+            ) : (
+              <form onSubmit={handleAddAthlete} className="flex flex-col gap-gutter-md">
+                <div className="flex flex-col gap-gutter-xs">
+                  <label htmlFor="athlete-email" className={LABEL_CLASS}>Email akun atlet (opsional)</label>
+                  <input
+                    id="athlete-email"
+                    type="email"
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="atlet@email.com"
+                    className={INPUT_CLASS}
+                  />
+                  <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Kosongkan untuk atlet yang tidak punya akun. Jika diisi, atlet perlu menerima permintaan Anda terlebih dahulu.
+                  </p>
+                </div>
+                <div className="flex flex-col gap-gutter-xs">
+                  <label htmlFor="athlete-name" className={LABEL_CLASS}>Nama atlet</label>
+                  <input
+                    id="athlete-name"
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Kosongkan untuk memakai nama akun"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                <div className="flex flex-col gap-gutter-xs">
+                  <label htmlFor="athlete-sport" className={LABEL_CLASS}>Cabang olahraga</label>
+                  <input
+                    id="athlete-sport"
+                    type="text"
+                    required
+                    value={newSport}
+                    onChange={(e) => setNewSport(e.target.value)}
+                    placeholder="Contoh: Lari Jarak Jauh"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+                {formError && <p role="alert" className={ERROR_BOX}>{formError}</p>}
+                <div className="grid grid-cols-2 gap-gutter-sm pt-gutter-xs">
+                  <button type="submit" disabled={isSaving} className={BTN_PRIMARY}>
+                    <span className="font-label text-label-lg">{isSaving ? 'Menyimpan…' : 'Simpan Atlet'}</span>
+                  </button>
+                  <button type="button" disabled={isSaving} onClick={() => setIsAddOpen(false)} className={BTN_SECONDARY}>
+                    <span className="font-label text-label-lg">Batal</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
       )}
     </AppShell>
+  );
+}
+
+/** Pelatih memilih satu atau banyak akun atlet yang sudah terdaftar, tanpa mengetik data atlet satu per satu. */
+function AthletePicker({ onDone, onCancel }: { onDone: (message: string) => void; onCancel: () => void }) {
+  const { searchAthleteAccounts, addAthletesFromAccounts } = useKinetiq();
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<AthleteAccountOption[]>([]);
+  const [selected, setSelected] = useState<Record<string, AthleteAccountOption>>({});
+  const [sport, setSport] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    const timer = window.setTimeout(() => {
+      searchAthleteAccounts(query)
+        .then((rows) => { if (!cancelled) { setResults(rows); setError(''); } })
+        .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : 'Daftar atlet gagal dimuat.'); })
+        .finally(() => { if (!cancelled) setLoading(false); });
+    }, 300);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
+
+  const selectedList = Object.values(selected);
+  const needsSport = selectedList.some((a) => !a.athleteId);
+
+  const toggle = (a: AthleteAccountOption) => {
+    setSelected((prev) => {
+      const next = { ...prev };
+      if (next[a.userId]) delete next[a.userId];
+      else next[a.userId] = a;
+      return next;
+    });
+  };
+
+  const submit = async () => {
+    setError('');
+    setSaving(true);
+    try {
+      const { added, errors } = await addAthletesFromAccounts(selectedList.map((a) => a.userId), sport);
+      if (errors.length && !added) {
+        setError(errors.join(' '));
+        return;
+      }
+      const base = `${added} permintaan terkirim. Atlet masuk tim setelah menerima permintaan di menu Feedback.`;
+      onDone(errors.length ? `${base} Gagal: ${errors.join(' ')}` : base);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Atlet gagal ditambahkan.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-gutter-md">
+      <div className="relative">
+        <span className="material-symbols-outlined text-[20px] text-light-on-surface-variant dark:text-dark-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true">
+          search
+        </span>
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Cari nama, cabang olahraga, atau email lengkap"
+          aria-label="Cari akun atlet"
+          className={`${INPUT_CLASS} pl-10`}
+        />
+      </div>
+
+      <ul aria-label="Akun atlet terdaftar" aria-busy={loading} className="flex flex-col gap-gutter-xs max-h-[40vh] overflow-y-auto -mx-gutter-xs px-gutter-xs">
+        {loading && results.length === 0 && (
+          <li className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-md text-center">Memuat akun atlet…</li>
+        )}
+        {!loading && results.length === 0 && !error && (
+          <li className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant py-gutter-md text-center">
+            {query.trim() ? 'Tidak ada akun atlet yang cocok.' : 'Belum ada akun atlet yang terdaftar.'}
+          </li>
+        )}
+        {results.map((a) => {
+          const disabled = a.myStatus !== null;
+          const checked = Boolean(selected[a.userId]);
+          return (
+            <li key={a.userId}>
+              <label
+                className={`flex items-center gap-gutter-md rounded-md border px-gutter-md py-gutter-sm transition-colors duration-state-change ${
+                  disabled
+                    ? 'opacity-60 cursor-not-allowed border-light-outline-variant dark:border-dark-outline-variant'
+                    : checked
+                      ? 'cursor-pointer border-cobalt-blue bg-cobalt-blue/10'
+                      : 'cursor-pointer border-light-outline-variant dark:border-dark-outline-variant hover:border-sky-blue/60'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked || a.myStatus === 'accepted'}
+                  disabled={disabled}
+                  onChange={() => toggle(a)}
+                  className="w-5 h-5 accent-cobalt-blue shrink-0"
+                />
+                <span className="flex flex-col min-w-0 flex-1">
+                  <span className="font-title text-title-md text-light-on-surface dark:text-dark-on-surface truncate">{a.name}</span>
+                  <span className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                    {a.sport ?? 'Cabang belum diisi'} · {a.emailMasked}
+                  </span>
+                </span>
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant whitespace-nowrap shrink-0">
+                  {a.myStatus === 'accepted'
+                    ? 'Di tim Anda'
+                    : a.myStatus === 'pending'
+                      ? 'Menunggu'
+                      : a.coachCount > 0
+                        ? `${a.coachCount} pelatih`
+                        : ''}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+
+      {needsSport && (
+        <div className="flex flex-col gap-gutter-xs">
+          <label htmlFor="picker-sport" className={LABEL_CLASS}>Cabang olahraga untuk atlet yang belum punya</label>
+          <input
+            id="picker-sport"
+            type="text"
+            value={sport}
+            onChange={(e) => setSport(e.target.value)}
+            placeholder="Contoh: Lari Jarak Jauh (kosong = Umum)"
+            className={INPUT_CLASS}
+          />
+        </div>
+      )}
+
+      <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+        Atlet boleh dilatih lebih dari satu pelatih. Data atlet baru terbuka untuk Anda setelah atlet menerima permintaan.
+      </p>
+
+      {error && <p role="alert" className={ERROR_BOX}>{error}</p>}
+
+      <div className="grid grid-cols-2 gap-gutter-sm">
+        <button type="button" disabled={saving || selectedList.length === 0} onClick={() => void submit()} className={BTN_PRIMARY}>
+          <span className="font-label text-label-lg">
+            {saving ? 'Mengirim…' : selectedList.length ? `Tambahkan (${selectedList.length})` : 'Pilih atlet'}
+          </span>
+        </button>
+        <button type="button" disabled={saving} onClick={onCancel} className={BTN_SECONDARY}>
+          <span className="font-label text-label-lg">Batal</span>
+        </button>
+      </div>
+    </div>
   );
 }

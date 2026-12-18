@@ -112,8 +112,9 @@ export function RencanaLatihanView() {
   const {
     schedule, acceptTodayAdvice, keepOriginalSchedule, addTrainingSession,
     currentUser, athletes, selectedTrendAthleteId, setSelectedTrendAthleteId,
-    submitDailyCheckIn, isDataLoading, navigate,
+    submitDailyCheckIn, isDataLoading, navigate, myCoaches,
   } = useKinetiq();
+  const pendingCoachCount = myCoaches.filter((c) => c.status === 'pending').length;
   const isCoach = currentUser?.role === 'pelatih' || currentUser?.role === 'admin';
   const activeAthlete = athletes.find((a) => a.id === selectedTrendAthleteId) ?? null;
   const [selectedDay, setSelectedDay] = useState<DayKey>(todayDayKey());
@@ -208,6 +209,20 @@ export function RencanaLatihanView() {
         </section>
       )}
 
+      {!isCoach && pendingCoachCount > 0 && (
+        <section aria-label="Permintaan pelatih" className="rounded-lg border border-cobalt-blue/50 bg-light-surface-container-lowest dark:bg-dark-surface-container px-gutter-lg py-gutter-md flex items-center justify-between gap-gutter-md flex-wrap">
+          <span className="flex items-center gap-gutter-sm">
+            <span className="material-symbols-outlined text-[22px] text-light-primary dark:text-sky-blue" aria-hidden="true">person_add</span>
+            <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+              {pendingCoachCount} pelatih ingin melatih Anda.
+            </span>
+          </span>
+          <button type="button" onClick={() => navigate('feedback')} className={BTN_PRIMARY}>
+            <span className="font-label text-label-lg">Lihat Permintaan</span>
+          </button>
+        </section>
+      )}
+
       {!isDataLoading && !activeAthlete && (
         <section className={INFO_CARD}>
           <span className="material-symbols-outlined text-[32px] text-light-primary dark:text-sky-blue" aria-hidden="true">
@@ -219,7 +234,7 @@ export function RencanaLatihanView() {
           <p className="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant max-w-md">
             {isCoach
               ? 'Tambahkan atlet di Dashboard Pelatih, lalu jadwalkan sesi latihannya di sini.'
-              : `Minta pelatih menambahkan Anda memakai email ${currentUser?.email ?? 'akun ini'}. Setelah itu rencana latihan dan check-in harian muncul di halaman ini.`}
+              : `Pelatih dapat memilih akun Anda (${currentUser?.email ?? 'akun ini'}) dari daftar atlet. Terima permintaannya di menu Feedback, lalu rencana latihan dan check-in harian muncul di halaman ini.`}
           </p>
           {isCoach && (
             <button type="button" onClick={() => navigate('kesiapan')} className={BTN_PRIMARY}>

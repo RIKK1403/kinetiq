@@ -8,6 +8,7 @@ import { AdminServiceDeskView } from './views/AdminServiceDeskView';
 import { BuatTiketBaruView } from './views/BuatTiketBaruView';
 import { DashboardPelatihView } from './views/DashboardPelatihView';
 import { DetailTiketView } from './views/DetailTiketView';
+import { FeedbackView } from './views/FeedbackView';
 import { LoginView } from './views/LoginView';
 import { ProfilView } from './views/ProfilView';
 import { PusatBantuanView } from './views/PusatBantuanView';
@@ -64,6 +65,8 @@ function KinetiqRouter() {
       return <RisikoCederaView />;
     case 'tes':
       return <TesPerformaView />;
+    case 'feedback':
+      return <FeedbackView />;
     case 'bantuan':
       return <PusatBantuanView />;
     case 'buat-tiket':

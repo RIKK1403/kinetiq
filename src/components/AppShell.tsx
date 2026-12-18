@@ -25,6 +25,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { id: 'rencana', label: 'Rencana', icon: 'directions_run', group: 'performa' },
   { id: 'tren', label: 'Tren', icon: 'monitoring', group: 'performa' },
   { id: 'tes', label: 'Tes', icon: 'timer', group: 'performa' },
+  { id: 'feedback', label: 'Feedback', icon: 'rate_review', group: 'performa' },
   { id: 'admin-desk', label: 'Service Desk', icon: 'view_kanban', group: 'dukungan' },
   { id: 'bantuan', label: 'Bantuan', icon: 'support_agent', group: 'dukungan' },
   { id: 'profil', label: 'Profil', icon: 'person', group: 'akun' },
@@ -60,14 +61,32 @@ export function AppShell({
     deniedRoute,
     clearDeniedRoute,
     logout,
+    feedbackUnreadCount,
+    myCoaches,
   } = useKinetiq();
 
   const activeNavId: AppRoute =
     route === 'buat-tiket' || route === 'detail-tiket' ? 'bantuan' : route;
 
   const visibleNavItems = ALL_NAV_ITEMS.filter((item) => canAccess(item.id));
-  // Bottom nav mobile maksimal 5 item: Profil dipindah ke tombol avatar di header.
-  const bottomNavItems = visibleNavItems.filter((item) => item.id !== 'profil');
+  // Bottom nav mobile maksimal 5 item: Profil dipindah ke tombol avatar di header,
+  // dan bila masih lebih dari 5, Bantuan dipindah ke tombol di header.
+  const withoutProfile = visibleNavItems.filter((item) => item.id !== 'profil');
+  const helpInHeader = withoutProfile.length > 5;
+  const bottomNavItems = helpInHeader ? withoutProfile.filter((item) => item.id !== 'bantuan') : withoutProfile;
+
+  // Badge Feedback: feedback belum dibaca + permintaan pelatih yang menunggu (atlet).
+  const feedbackBadge = feedbackUnreadCount + (currentUser?.role === 'atlet'
+    ? myCoaches.filter((c) => c.status === 'pending').length
+    : 0);
+  const renderFeedbackBadge = (className: string) => feedbackBadge > 0 && (
+    <span
+      className={`min-w-[18px] h-[18px] px-1 rounded-full bg-critical text-on-critical inline-flex items-center justify-center font-label text-[11px] leading-none tabular-nums ${className}`}
+      aria-label={`${feedbackBadge} pemberitahuan feedback`}
+    >
+      {feedbackBadge > 9 ? '9+' : feedbackBadge}
+    </span>
+  );
 
   const hasUnreadTicketAlert = tickets.some(
     (t) => t.status === 'Menunggu Pengguna' || t.status === 'Baru'
@@ -151,6 +170,7 @@ export function AppShell({
                       {item.id === 'bantuan' && hasUnreadTicketAlert && (
                         <span className="w-2 h-2 rounded-full bg-critical shrink-0" aria-label="Ada tiket aktif" />
                       )}
+                      {item.id === 'feedback' && renderFeedbackBadge('shrink-0')}
                     </button>
                   );
                 })}
@@ -226,6 +246,22 @@ export function AppShell({
                     <span className="w-1.5 h-1.5 rounded-full bg-optimal" aria-hidden="true" />
                     {ROLE_LABELS[currentUser.role]}
                   </span>
+                )}
+                {helpInHeader && canAccess('bantuan') && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('bantuan')}
+                    aria-label="Buka Pusat Bantuan"
+                    aria-current={activeNavId === 'bantuan' ? 'page' : undefined}
+                    className={`lg:hidden relative inline-flex items-center justify-center w-11 h-11 rounded-full bg-light-surface-container dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-highest transition-colors duration-state-change ${activeNavId === 'bantuan' ? 'ring-2 ring-cobalt-blue' : ''} ${FOCUS_RING}`}
+                  >
+                    <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                      support_agent
+                    </span>
+                    {hasUnreadTicketAlert && (
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-critical" aria-label="Ada tiket aktif" />
+                    )}
+                  </button>
                 )}
                 <button
                   type="button"
@@ -326,6 +362,7 @@ export function AppShell({
                     {item.id === 'bantuan' && hasUnreadTicketAlert && (
                       <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-critical" aria-label="Balasan tiket baru" />
                     )}
+                    {item.id === 'feedback' && renderFeedbackBadge('absolute -top-1.5 -right-2.5')}
                   </span>
                   <span className="font-label text-[12px] leading-4 whitespace-nowrap">{item.label}</span>
                 </button>

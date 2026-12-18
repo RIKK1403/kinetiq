@@ -3,9 +3,14 @@ import { INITIAL_PROFILE } from '../data/initialData';
 import type {
   AppRoute,
   Athlete,
+  AthleteAccountOption,
   AuthUser,
+  CoachLink,
   DayKey,
+  FeedbackCategory,
+  FeedbackMessage,
   IntensityLevel,
+  PendingAthlete,
   ProfileState,
   RecoveryCheckItem,
   SupportTicket,
@@ -66,8 +71,26 @@ interface DailyCheckInInput {
   doms?: number | null;
 }
 
+export interface SendFeedbackInput {
+  athleteId: string;
+  coachId: string;
+  category: FeedbackCategory;
+  body: string;
+  rating?: number | null;
+  sessionId?: string | null;
+}
+
+// Fungsi & tabel dari database/multi-coach-feedback.sql
+const MULTI_COACH_OBJECTS = [
+  'athlete_coaches', 'athlete_feedback', 'list_athlete_accounts', 'add_athletes_from_accounts',
+  'remove_athlete_from_team', 'my_coaches', 'respond_coach_request', 'leave_coach', 'mark_feedback_read',
+];
+
 function friendlyDbError(message: string): string {
   const m = message.toLowerCase();
+  if (MULTI_COACH_OBJECTS.some((name) => m.includes(name))) {
+    return 'Fitur ini belum terpasang di database. Jalankan database/multi-coach-feedback.sql di Supabase SQL Editor.';
+  }
   if (m.includes('could not find the function') || m.includes('schema cache')) {
     return 'Fitur ini belum terpasang di database. Jalankan database/flow-athletes.sql di Supabase SQL Editor.';
   }
@@ -137,6 +160,24 @@ interface KinetiqContextValue {
   addAthlete: (input: AddAthleteInput) => Promise<void>;
   removeAthlete: (athleteId: string) => Promise<void>;
   submitDailyCheckIn: (input: DailyCheckInInput) => Promise<void>;
+
+  // Multi-pelatih
+  pendingAthletes: PendingAthlete[];
+  searchAthleteAccounts: (query: string) => Promise<AthleteAccountOption[]>;
+  addAthletesFromAccounts: (userIds: string[], sport: string) => Promise<{ added: number; errors: string[] }>;
+  myCoaches: CoachLink[];
+  respondCoachRequest: (coachId: string, accept: boolean) => Promise<void>;
+  leaveCoach: (coachId: string) => Promise<void>;
+
+  // Feedback pelatih <-> atlet
+  feedback: FeedbackMessage[];
+  feedbackError: string | null;
+  feedbackUnreadCount: number;
+  weekSessions: SessionRow[];
+  refreshFeedback: () => Promise<void>;
+  sendFeedback: (input: SendFeedbackInput) => Promise<void>;
+  deleteFeedback: (id: string) => Promise<void>;
+  markFeedbackRead: (athleteId: string, coachId: string) => Promise<void>;
 
   // Training Plan
   schedule: TrainingSession[];
@@ -213,6 +254,10 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
   const [isDataLoading, setIsDataLoading] = useState(false);
   const [testResults, setTestResults] = useState<TestResult[]>([]);
   const [testResultsError, setTestResultsError] = useState<string | null>(null);
+  const [pendingAthletes, setPendingAthletes] = useState<PendingAthlete[]>([]);
+  const [myCoaches, setMyCoaches] = useState<CoachLink[]>([]);
+  const [feedback, setFeedback] = useState<FeedbackMessage[]>([]);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
 
@@ -323,15 +368,42 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     const sunday = new Date(monday);
     sunday.setDate(monday.getDate() + 6);
 
-    const athleteQuery = supabase.from('athletes').select('id,user_id,coach_id,name,sport,pinned').order('created_at');
-    const { data: athleteRows, error: athleteError } = role === 'pelatih' || role === 'admin'
-      ? await athleteQuery.eq('coach_id', userId)
-      : await athleteQuery.eq('user_id', userId);
-    if (athleteError) {
-      console.error('Gagal memuat atlet:', athleteError.message);
-      return;
+    type AthleteRow = { id: string; user_id: string | null; coach_id: string | null; name: string; sport: string; pinned: boolean; created_at: string };
+    const athleteCols = 'id,user_id,coach_id,name,sport,pinned,created_at';
+    let rows: AthleteRow[] = [];
+    if (role === 'pelatih' || role === 'admin') {
+      // Satu atlet bisa punya banyak pelatih: daftar tim diambil dari tabel relasi athlete_coaches.
+      const links = await supabase.from('athlete_coaches')
+        .select(`status,created_at,athletes(${athleteCols})`).eq('coach_id', userId);
+      if (links.error) {
+        // database/multi-coach-feedback.sql belum dijalankan: pakai skema lama (satu pelatih per atlet).
+        const legacy = await supabase.from('athletes').select(athleteCols).eq('coach_id', userId).order('created_at');
+        if (legacy.error) {
+          console.error('Gagal memuat atlet:', legacy.error.message);
+          return;
+        }
+        rows = (legacy.data ?? []) as AthleteRow[];
+        setPendingAthletes([]);
+      } else {
+        const linkRows = (links.data ?? []) as unknown as { status: string; created_at: string; athletes: AthleteRow | AthleteRow[] | null }[];
+        const withAthlete = linkRows
+          .map((l) => ({ ...l, athlete: Array.isArray(l.athletes) ? l.athletes[0] : l.athletes }))
+          .filter((l): l is typeof l & { athlete: AthleteRow } => Boolean(l.athlete));
+        rows = withAthlete.filter((l) => l.status === 'accepted').map((l) => l.athlete)
+          .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        setPendingAthletes(withAthlete.filter((l) => l.status === 'pending')
+          .map((l) => ({ id: l.athlete.id, name: l.athlete.name, sport: l.athlete.sport, requestedAt: l.created_at }))
+          .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)));
+      }
+    } else {
+      const { data, error } = await supabase.from('athletes').select(athleteCols).eq('user_id', userId);
+      if (error) {
+        console.error('Gagal memuat atlet:', error.message);
+        return;
+      }
+      rows = (data ?? []) as AthleteRow[];
+      void loadMyCoaches();
     }
-    const rows = athleteRows ?? [];
     if (!rows.length) {
       setAthletes([]);
       setSessionsRaw([]);
@@ -430,6 +502,7 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     // Hapus data lama dari memori; tampilan setelah login hanya berisi data yang diizinkan RLS.
     setIsDataLoading(true);
     setAthletes([]); setSessionsRaw([]); setTestResults([]); setTestResultsError(null); setRecoveryItems([]); setCheckedItemIds([]); setTickets([]); setSelectedTrendAthleteId(null);
+    setPendingAthletes([]); setMyCoaches([]); setFeedback([]); setFeedbackError(null);
     setProfile((prev) => ({ ...prev, vo2Max: '—', restingHr: '—', baselineHrv: '—', weeklyDistanceTarget: '—', sleepDurationTarget: '—', maxHr: '—', garminSyncLabel: 'Belum terhubung', garminBattery: '—', polarStatusLabel: 'Belum terhubung', polarBattery: '—' }));
     try {
       await loadAthleteData(userId, role);
@@ -448,6 +521,7 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     const { data: preferenceRow } = await supabase.from('user_preferences').select('auto_adapt_plan,acwr_risk_alert,share_telemetry_coach,daily_recovery_reminder').eq('user_id', userId).maybeSingle();
     if (preferenceRow) setProfile((prev) => ({ ...prev, preferences: { autoAdaptPlan: preferenceRow.auto_adapt_plan, acwrRiskAlert: preferenceRow.acwr_risk_alert, shareTelemetryCoach: preferenceRow.share_telemetry_coach, dailyRecoveryReminder: preferenceRow.daily_recovery_reminder } }));
     await fetchTickets({ id: userId, role } as AuthUser);
+    if (role !== 'admin') await loadFeedback();
   };
 
   const login = async (identifier: string, password: string) => {
@@ -561,7 +635,11 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
   };
 
   const removeAthlete = async (athleteId: string) => {
-    const { error } = await supabase.from('athletes').delete().eq('id', athleteId);
+    // Hanya hubungan pelatih ini dengan atlet yang dihapus; atlet berakun tetap menyimpan datanya.
+    let { error } = await supabase.rpc('remove_athlete_from_team', { p_athlete: athleteId });
+    if (error && error.message.toLowerCase().includes('could not find the function')) {
+      ({ error } = await supabase.from('athletes').delete().eq('id', athleteId)); // skema lama
+    }
     if (error) throw new Error(friendlyDbError(error.message));
     if (selectedTrendAthleteId === athleteId) setSelectedTrendAthleteId(null);
     await reloadAthletes();
@@ -578,6 +656,151 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
     if (error) throw new Error(friendlyDbError(error.message));
     await reloadAthletes();
   };
+
+  // ---------------------------------------------------------------
+  // Multi-pelatih: pelatih memilih akun atlet, atlet menerima/menolak pelatih
+  // ---------------------------------------------------------------
+  const searchAthleteAccounts = async (query: string): Promise<AthleteAccountOption[]> => {
+    const { data, error } = await supabase.rpc('list_athlete_accounts', { p_query: query.trim() || null });
+    if (error) throw new Error(friendlyDbError(error.message));
+    return ((data ?? []) as any[]).map((r) => ({
+      userId: r.user_id, name: r.name, emailMasked: r.email_masked, athleteId: r.athlete_id,
+      sport: r.sport, coachCount: r.coach_count ?? 0, myStatus: r.my_status ?? null,
+    }));
+  };
+
+  const addAthletesFromAccounts = async (userIds: string[], sport: string) => {
+    if (!userIds.length) throw new Error('Pilih minimal satu atlet.');
+    const { data, error } = await supabase.rpc('add_athletes_from_accounts', {
+      p_users: userIds, p_sport: sport.trim() || null,
+    });
+    if (error) throw new Error(friendlyDbError(error.message));
+    const row = (Array.isArray(data) ? data[0] : data) as { added?: number; errors?: string[] } | null;
+    await reloadAthletes();
+    return { added: row?.added ?? 0, errors: row?.errors ?? [] };
+  };
+
+  const loadMyCoaches = async () => {
+    const { data, error } = await supabase.rpc('my_coaches');
+    if (error) {
+      console.warn('Daftar pelatih belum tersedia:', error.message);
+      setMyCoaches([]);
+      return;
+    }
+    setMyCoaches(((data ?? []) as any[]).map((r) => ({
+      coachId: r.coach_id, name: r.name, status: r.status, createdAt: r.created_at, acceptedAt: r.accepted_at,
+    })));
+  };
+
+  const respondCoachRequest = async (coachId: string, accept: boolean) => {
+    const { error } = await supabase.rpc('respond_coach_request', { p_coach: coachId, p_accept: accept });
+    if (error) throw new Error(friendlyDbError(error.message));
+    await Promise.all([loadMyCoaches(), loadFeedback()]);
+  };
+
+  const leaveCoach = async (coachId: string) => {
+    const { error } = await supabase.rpc('leave_coach', { p_coach: coachId });
+    if (error) throw new Error(friendlyDbError(error.message));
+    await Promise.all([loadMyCoaches(), loadFeedback()]);
+  };
+
+  // ---------------------------------------------------------------
+  // Feedback pelatih <-> atlet
+  // ---------------------------------------------------------------
+  const loadFeedback = async () => {
+    const { data, error } = await supabase.from('athlete_feedback')
+      .select('id,athlete_id,coach_id,author_id,category,rating,session_id,body,read_at,created_at')
+      .order('created_at', { ascending: true })
+      .limit(1000);
+    if (error) {
+      const m = error.message.toLowerCase();
+      setFeedbackError(m.includes('does not exist') || m.includes('schema cache') || m.includes('could not find')
+        ? 'Tabel feedback belum ada. Jalankan database/multi-coach-feedback.sql di Supabase SQL Editor.'
+        : friendlyDbError(error.message));
+      return;
+    }
+    setFeedbackError(null);
+    setFeedback(((data ?? []) as any[]).map((r) => ({
+      id: r.id, athleteId: r.athlete_id, coachId: r.coach_id, authorId: r.author_id, category: r.category,
+      rating: r.rating, sessionId: r.session_id, body: r.body, readAt: r.read_at, createdAt: r.created_at,
+    })));
+  };
+
+  const refreshFeedback = async () => {
+    if (!currentUser || currentUser.role === 'admin') return;
+    await Promise.all([loadFeedback(), currentUser.role === 'atlet' ? loadMyCoaches() : Promise.resolve()]);
+  };
+
+  const sendFeedback = async (input: SendFeedbackInput) => {
+    if (!currentUser) throw new Error('Silakan masuk kembali.');
+    const body = input.body.trim();
+    if (!body) throw new Error('Tulis isi feedback terlebih dahulu.');
+    if (body.length > 2000) throw new Error('Feedback maksimal 2000 karakter.');
+    const { error } = await supabase.from('athlete_feedback').insert({
+      athlete_id: input.athleteId, coach_id: input.coachId, author_id: currentUser.id,
+      category: input.category, body, rating: input.rating ?? null, session_id: input.sessionId ?? null,
+    });
+    if (error) {
+      const m = error.message.toLowerCase();
+      if (m.includes('row-level security')) {
+        throw new Error('Feedback hanya bisa dikirim antara atlet dan pelatih yang sudah saling terhubung.');
+      }
+      throw new Error(friendlyDbError(error.message));
+    }
+    await loadFeedback();
+  };
+
+  const deleteFeedback = async (id: string) => {
+    const { error } = await supabase.from('athlete_feedback').delete().eq('id', id);
+    if (error) throw new Error(friendlyDbError(error.message));
+    setFeedback((prev) => prev.filter((f) => f.id !== id));
+  };
+
+  const markFeedbackRead = async (athleteId: string, coachId: string) => {
+    if (!currentUser) return;
+    const hasUnread = feedback.some((f) => f.athleteId === athleteId && f.coachId === coachId
+      && f.authorId !== currentUser.id && !f.readAt);
+    if (!hasUnread) return;
+    const now = new Date().toISOString();
+    setFeedback((prev) => prev.map((f) => (f.athleteId === athleteId && f.coachId === coachId
+      && f.authorId !== currentUser.id && !f.readAt ? { ...f, readAt: now } : f)));
+    const { error } = await supabase.rpc('mark_feedback_read', { p_athlete: athleteId, p_coach: coachId });
+    if (error) console.warn('Status baca feedback tidak tersimpan:', error.message);
+  };
+
+  const feedbackUnreadCount = currentUser
+    ? feedback.filter((f) => f.authorId !== currentUser.id && !f.readAt).length
+    : 0;
+
+  // Feedback & permintaan pelatih diperbarui otomatis (realtime + polling cadangan).
+  useEffect(() => {
+    if (!currentUser || currentUser.role === 'admin') return;
+    const user = currentUser;
+    let pending = false;
+    const tick = () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      void loadFeedback().finally(() => { pending = false; });
+    };
+    const onLinksChanged = () => {
+      if (user.role === 'atlet') void loadMyCoaches();
+      else void loadAthleteData(user.id, user.role, true);
+      tick();
+    };
+    const channel = supabase
+      .channel(`feedback-${user.id}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'athlete_feedback' }, tick)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'athlete_coaches' }, onLinksChanged)
+      .subscribe();
+    const onFeedbackRoute = route === 'feedback';
+    if (onFeedbackRoute) onLinksChanged();
+    const timer = window.setInterval(tick, onFeedbackRoute ? 10000 : 60000);
+    return () => {
+      window.clearInterval(timer);
+      void supabase.removeChannel(channel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, currentUser?.role, route === 'feedback']);
 
   const applyAcwrReduction = async () => {
     if (!selectedAthlete) return;
@@ -917,6 +1140,20 @@ export function KinetiqProvider({ children }: { children: React.ReactNode }) {
         addAthlete,
         removeAthlete,
         submitDailyCheckIn,
+        pendingAthletes,
+        searchAthleteAccounts,
+        addAthletesFromAccounts,
+        myCoaches,
+        respondCoachRequest,
+        leaveCoach,
+        feedback,
+        feedbackError,
+        feedbackUnreadCount,
+        weekSessions: sessionsRaw,
+        refreshFeedback,
+        sendFeedback,
+        deleteFeedback,
+        markFeedbackRead,
         schedule,
         acceptTodayAdvice,
         keepOriginalSchedule,
